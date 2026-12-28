@@ -1,0 +1,82 @@
+import { CultureId, type CultureDef, type GameDefinition } from '../../engine/types.ts';
+import { STANDARD_TERRAINS } from '../columbus/definition.ts';
+
+const LIVINGSTONE_CULTURES: Record<number, CultureDef> = {
+  [CultureId.HUNTING_POOR]: {
+    id: CultureId.HUNTING_POOR,
+    name: 'Camp Clearing',
+    shortLabel: 'Camp',
+    scale: 2,
+    popMultiplier: 1,
+    colorHex: 0xa67c52,
+    propStyle: 'hut',
+  },
+  [CultureId.FARMING]: {
+    id: CultureId.FARMING,
+    name: 'River Village',
+    shortLabel: 'Village',
+    scale: 6,
+    popMultiplier: 1,
+    colorHex: 0xc99c4a,
+    propStyle: 'lodge',
+  },
+  [CultureId.PUEBLO]: {
+    id: CultureId.PUEBLO,
+    name: 'Trading Town',
+    shortLabel: 'Town',
+    scale: 12,
+    popMultiplier: 1,
+    colorHex: 0xc87d55,
+    propStyle: 'pueblo',
+  },
+  [CultureId.INCA_CAPITAL]: {
+    id: CultureId.INCA_CAPITAL,
+    name: 'Hidden Royal Tomb',
+    shortLabel: 'Royal Tomb',
+    scale: 24,
+    popMultiplier: 2,
+    colorHex: 0xd9a73a,
+    propStyle: 'citadel',
+  },
+  [CultureId.LOST_CITY]: {
+    id: CultureId.LOST_CITY,
+    name: 'Fabled Interior Ruin',
+    shortLabel: 'Lost Ruin',
+    scale: 1,
+    popMultiplier: 2,
+    colorHex: 0xf4cf58,
+    propStyle: 'lost',
+  },
+};
+
+export const LIVINGSTONE_DEF: GameDefinition = {
+  id: 'livingstone',
+  title: 'Orbis Incognitus',
+  subtitle: 'Episode II: Livingstone (1890–1895)',
+  startYear: 1890,
+  endYear: 1895,
+  homePortLatDeg: 25,
+  homePortCoords: { x: 220, y: 80 },
+  startingInventory: {
+    men: 1,
+    bearers: 6,
+    foodWeeks: 18,
+    goods: 40,
+    gold: 500,
+    ships: 0,
+    items: [],
+    equippedItemId: null,
+  },
+  actionPolicy: {
+    allowConquest: false,
+    allowItemInHandBarter: true,
+    allowFastTravel: true,
+    allowDiary: true,
+  },
+  terrains: STANDARD_TERRAINS,
+  cultures: LIVINGSTONE_CULTURES,
+  defaultWidth: 256,
+  defaultHeight: 256,
+  wrapX: false,
+  tileScaleMiles: 8,
+};

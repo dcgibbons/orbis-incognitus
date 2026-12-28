@@ -1,0 +1,82 @@
+import { CultureId, type CultureDef, type GameDefinition } from '../../engine/types.ts';
+import { STANDARD_TERRAINS } from '../columbus/definition.ts';
+
+const BEFORE_THE_ICE_CULTURES: Record<number, CultureDef> = {
+  [CultureId.HUNTING_POOR]: {
+    id: CultureId.HUNTING_POOR,
+    name: 'Shoreline Hearth',
+    shortLabel: 'Hearth',
+    scale: 2,
+    popMultiplier: 1,
+    colorHex: 0x9c8266,
+    propStyle: 'hut',
+  },
+  [CultureId.FARMING]: {
+    id: CultureId.FARMING,
+    name: 'Terrace Settlement',
+    shortLabel: 'Terrace',
+    scale: 8,
+    popMultiplier: 1,
+    colorHex: 0x8ea67c,
+    propStyle: 'lodge',
+  },
+  [CultureId.PUEBLO]: {
+    id: CultureId.PUEBLO,
+    name: 'Megalithic Enclave',
+    shortLabel: 'Enclave',
+    scale: 14,
+    popMultiplier: 2,
+    colorHex: 0x7e8a96,
+    propStyle: 'pueblo',
+  },
+  [CultureId.INCA_CAPITAL]: {
+    id: CultureId.INCA_CAPITAL,
+    name: 'Sunken Observatory',
+    shortLabel: 'Observatory',
+    scale: 30,
+    popMultiplier: 4,
+    colorHex: 0x4f9da6,
+    propStyle: 'citadel',
+  },
+  [CultureId.LOST_CITY]: {
+    id: CultureId.LOST_CITY,
+    name: 'First Dawn Citadel',
+    shortLabel: 'First Dawn',
+    scale: 1,
+    popMultiplier: 4,
+    colorHex: 0xf4cf58,
+    propStyle: 'lost',
+  },
+};
+
+export const BEFORE_THE_ICE_DEF: GameDefinition = {
+  id: 'before-the-ice',
+  title: 'Orbis Incognitus',
+  subtitle: 'Episode III: Before the Ice',
+  startYear: 1,
+  endYear: 50,
+  homePortLatDeg: 32,
+  homePortCoords: { x: 200, y: 120 },
+  startingInventory: {
+    men: 24,
+    bearers: 4,
+    foodWeeks: 40,
+    goods: 120,
+    gold: 0,
+    ships: 2,
+    items: [],
+    equippedItemId: null,
+  },
+  actionPolicy: {
+    allowConquest: false,
+    allowItemInHandBarter: true,
+    allowFastTravel: true,
+    allowDiary: true,
+  },
+  terrains: STANDARD_TERRAINS,
+  cultures: BEFORE_THE_ICE_CULTURES,
+  defaultWidth: 320,
+  defaultHeight: 240,
+  wrapX: true,
+  tileScaleMiles: 10,
+};

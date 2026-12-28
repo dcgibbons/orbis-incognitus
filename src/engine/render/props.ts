@@ -1,0 +1,1897 @@
+import * as THREE from 'three';
+import { CultureId, FogLevel, TerrainId } from '../types.ts';
+import type { GameDefinition, PropStyle, WorldQueryLike } from '../types.ts';
+import { getTileSurfaceY } from './chunkMesh.ts';
+import {
+  PALETTE,
+  coordJitter,
+  getFoliageSeasonalColor,
+  getSeasonWeights,
+} from './palette.ts';
+
+interface TreeInstance {
+  tileX: number;
+  tileY: number;
+  worldX: number;
+  worldY: number;
+  worldZ: number;
+  scale: number;
+  rotY: number;
+  latDeg: number;
+  jitter: number;
+  isConifer: boolean;
+}
+
+interface MountainInstance {
+  tileX: number;
+  tileY: number;
+  worldX: number;
+  worldY: number;
+  worldZ: number;
+  scaleX: number;
+  scaleY: number;
+  scaleZ: number;
+  rotY: number;
+  elevation: number;
+  latDeg: number;
+  jitter: number;
+}
+
+interface SettlementInstance {
+  settlementId: number;
+  refIndex: number;
+  styleIndex: number;
+  tileX: number;
+  tileY: number;
+  worldX: number;
+  worldY: number;
+  worldZ: number;
+  scale: number;
+  rotY: number;
+  colorHex: number;
+  style: PropStyle;
+  isMajor: boolean;
+}
+
+interface SpotBeaconEntry {
+  settlementId: number;
+  group: THREE.Group;
+  innerRing: THREE.Mesh;
+  innerRingMat: THREE.MeshBasicMaterial;
+  outerRing: THREE.Mesh;
+  outerRingMat: THREE.MeshBasicMaterial;
+  pillar: THREE.Mesh;
+  pillarMat: THREE.ShaderMaterial;
+  diamond: THREE.Mesh;
+  diamondMat: THREE.MeshStandardMaterial;
+  phase: number;
+}
+
+interface MineInstance {
+  tileX: number;
+  tileY: number;
+  worldX: number;
+  worldY: number;
+  worldZ: number;
+  rotY: number;
+}
+
+interface BeaconInstance {
+  tileX: number;
+  tileY: number;
+  worldX: number;
+  worldY: number;
+  worldZ: number;
+  baseScale: number;
+  colorHex: number;
+  phase: number;
+  kind: 'settlement' | 'mine' | 'structure';
+  refIndex: number;
+  structureId?: string;
+}
+
+interface SpecialAura {
+  tileX: number;
+  tileY: number;
+  refIndex: number;
+  isLostCity: boolean;
+  group: THREE.Group;
+  glowMat: THREE.ShaderMaterial;
+  shaftMat: THREE.ShaderMaterial;
+  ringMesh: THREE.Mesh;
+  ringMat: THREE.MeshBasicMaterial;
+  phase: number;
+}
+
+interface AnimatedShip {
+  visualRoot: THREE.Group;
+  pennant: THREE.Mesh;
+  baseY: number;
+  phase: number;
+}
+
+interface AnimatedMission {
+  beacon: THREE.Mesh;
+  beaconMat: THREE.MeshBasicMaterial;
+  phase: number;
+}
+
+interface AnimatedBanner {
+  mesh: THREE.Mesh;
+  phase: number;
+}
+
+const MISSION_PROTECT_RADIUS = 8;
+const SHIP_WARN_UNATTENDED_WEEKS = 20;
+
+function isTileProtectedByMission(world: WorldQueryLike, x: number, y: number): boolean {
+  const structures = world.data.structures;
+  const wrapX = world.data.wrapX;
+  const width = world.width;
+  for (let i = 0; i < structures.length; i++) {
+    const s = structures[i];
+    if (s.kind !== 'MISSION' || s.protectsShip === false) continue;
+    let dx = Math.abs(s.x - x);
+    if (wrapX && dx > width * 0.5) {
+      dx = width - dx;
+    }
+    const dy = Math.abs(s.y - y);
+    if (Math.hypot(dx, dy) <= MISSION_PROTECT_RADIUS) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Merges multiple geometries into a single non-indexed flat-shaded geometry (position + normal only). */
+function mergeSimple(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  let totalVerts = 0;
+  const normalized: THREE.BufferGeometry[] = [];
+
+  for (const part of parts) {
+    const g = part.index ? part.toNonIndexed() : part.clone();
+    if (!g.getAttribute('normal')) {
+      g.computeVertexNormals();
+    }
+    const pos = g.getAttribute('position');
+    totalVerts += pos.count;
+    normalized.push(g);
+    part.dispose();
+  }
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  let offset = 0;
+
+  for (const g of normalized) {
+    const pos = g.getAttribute('position');
+    const norm = g.getAttribute('normal');
+    positions.set(pos.array as Float32Array, offset);
+    normals.set(norm.array as Float32Array, offset);
+    offset += pos.count * 3;
+    g.dispose();
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+function makeTranslated(
+  geo: THREE.BufferGeometry,
+  tx: number,
+  ty: number,
+  tz: number,
+  sx = 1,
+  sy = 1,
+  sz = 1,
+): THREE.BufferGeometry {
+  if (sx !== 1 || sy !== 1 || sz !== 1) {
+    geo.scale(sx, sy, sz);
+  }
+  geo.translate(tx, ty, tz);
+  return geo;
+}
+
+function createConiferCanopyGeo(): THREE.BufferGeometry {
+  const c1 = makeTranslated(new THREE.ConeGeometry(0.18, 0.34, 6), 0, 0.25, 0);
+  const c2 = makeTranslated(new THREE.ConeGeometry(0.135, 0.28, 6), 0, 0.43, 0);
+  const c3 = makeTranslated(new THREE.ConeGeometry(0.085, 0.21, 6), 0, 0.58, 0);
+  return mergeSimple([c1, c2, c3]);
+}
+
+function createBroadleafCanopyGeo(): THREE.BufferGeometry {
+  const main = makeTranslated(new THREE.IcosahedronGeometry(0.165, 0), 0, 0.31, 0, 1.08, 0.92, 1.08);
+  const lobe = makeTranslated(new THREE.IcosahedronGeometry(0.105, 0), 0.08, 0.26, 0.05, 1, 0.85, 1);
+  return mergeSimple([main, lobe]);
+}
+
+function createTrunkGeo(): THREE.BufferGeometry {
+  return makeTranslated(new THREE.CylinderGeometry(0.025, 0.038, 0.17, 5), 0, 0.085, 0);
+}
+
+function createMountainPeakGeo(): THREE.BufferGeometry {
+  const main = makeTranslated(new THREE.ConeGeometry(0.68, 1.15, 6), 0, 0.48, 0);
+  const shoulder = makeTranslated(new THREE.ConeGeometry(0.42, 0.68, 5), 0.26, 0.24, 0.16);
+  const ridge = makeTranslated(new THREE.ConeGeometry(0.36, 0.56, 5), -0.24, 0.19, -0.14);
+  return mergeSimple([main, shoulder, ridge]);
+}
+
+function createSnowCapGeo(): THREE.BufferGeometry {
+  // Anchored with apex at local y = 0 so uniform scaling grows the snowline cleanly down the peak.
+  return makeTranslated(new THREE.ConeGeometry(0.35, 0.56, 6), 0, -0.28, 0);
+}
+
+function createSettlementGeo(style: PropStyle): THREE.BufferGeometry {
+  switch (style) {
+    case 'hut': {
+      const h1 = makeTranslated(new THREE.ConeGeometry(0.15, 0.19, 6), -0.11, 0.15, -0.05);
+      const b1 = makeTranslated(new THREE.CylinderGeometry(0.125, 0.13, 0.09, 6), -0.11, 0.045, -0.05);
+      const h2 = makeTranslated(new THREE.ConeGeometry(0.12, 0.16, 6), 0.13, 0.13, 0.09);
+      const b2 = makeTranslated(new THREE.CylinderGeometry(0.10, 0.105, 0.08, 6), 0.13, 0.04, 0.09);
+      const h3 = makeTranslated(new THREE.ConeGeometry(0.11, 0.14, 6), 0.06, 0.11, -0.16);
+      const b3 = makeTranslated(new THREE.CylinderGeometry(0.09, 0.095, 0.07, 6), 0.06, 0.035, -0.16);
+      return mergeSimple([h1, b1, h2, b2, h3, b3]);
+    }
+    case 'lodge': {
+      const baseA = makeTranslated(new THREE.BoxGeometry(0.34, 0.12, 0.16), -0.04, 0.06, -0.08);
+      const roofA = new THREE.CylinderGeometry(0.01, 0.15, 0.12, 4);
+      roofA.rotateY(Math.PI / 4);
+      makeTranslated(roofA, -0.04, 0.175, -0.08, 1.75, 1, 0.88);
+      const baseB = makeTranslated(new THREE.BoxGeometry(0.24, 0.10, 0.14), 0.10, 0.05, 0.13);
+      const roofB = new THREE.CylinderGeometry(0.01, 0.13, 0.10, 4);
+      roofB.rotateY(Math.PI / 4);
+      makeTranslated(roofB, 0.10, 0.145, 0.13, 1.35, 1, 0.88);
+      return mergeSimple([baseA, roofA, baseB, roofB]);
+    }
+    case 'pueblo': {
+      const plinth = makeTranslated(new THREE.BoxGeometry(0.46, 0.05, 0.42), 0, 0.025, 0);
+      const low = makeTranslated(new THREE.BoxGeometry(0.40, 0.12, 0.30), 0, 0.11, 0.03);
+      const mid = makeTranslated(new THREE.BoxGeometry(0.28, 0.11, 0.22), -0.04, 0.225, -0.01);
+      const top = makeTranslated(new THREE.BoxGeometry(0.16, 0.10, 0.14), -0.06, 0.33, -0.04);
+      const kiva = makeTranslated(new THREE.CylinderGeometry(0.08, 0.085, 0.08, 8), 0.13, 0.09, 0.13);
+      return mergeSimple([plinth, low, mid, top, kiva]);
+    }
+    case 'pyramid': {
+      // Iconic stepped Aztec ziggurat + summit temple + central stair ramp.
+      const t1 = makeTranslated(new THREE.BoxGeometry(0.56, 0.12, 0.56), 0, 0.06, 0);
+      const t2 = makeTranslated(new THREE.BoxGeometry(0.42, 0.11, 0.42), 0, 0.175, 0);
+      const t3 = makeTranslated(new THREE.BoxGeometry(0.28, 0.10, 0.28), 0, 0.28, 0);
+      const shrine = makeTranslated(new THREE.BoxGeometry(0.15, 0.12, 0.15), 0, 0.39, 0);
+      const roof = makeTranslated(new THREE.BoxGeometry(0.18, 0.035, 0.18), 0, 0.465, 0);
+      const stairs = makeTranslated(new THREE.BoxGeometry(0.11, 0.32, 0.10), 0, 0.16, 0.26);
+      stairs.rotateX(-0.35);
+      return mergeSimple([t1, t2, t3, shrine, roof, stairs]);
+    }
+    case 'citadel': {
+      // Terraced Inca stone stronghold with keep tower.
+      const wall = makeTranslated(new THREE.BoxGeometry(0.62, 0.08, 0.50), 0, 0.04, 0);
+      const terrace = makeTranslated(new THREE.BoxGeometry(0.48, 0.12, 0.36), 0, 0.14, 0);
+      const wingL = makeTranslated(new THREE.BoxGeometry(0.16, 0.20, 0.20), -0.15, 0.22, -0.06);
+      const wingR = makeTranslated(new THREE.BoxGeometry(0.16, 0.16, 0.20), 0.16, 0.20, 0.04);
+      const tower = makeTranslated(new THREE.CylinderGeometry(0.09, 0.115, 0.30, 8), 0.0, 0.33, -0.04);
+      const cap = makeTranslated(new THREE.ConeGeometry(0.105, 0.11, 8), 0.0, 0.535, -0.04);
+      return mergeSimple([wall, terrace, wingL, wingR, tower, cap]);
+    }
+    case 'lost': {
+      // Mythic gleaming golden Lost City spire surrounded by minor obelisks.
+      const dais = makeTranslated(new THREE.CylinderGeometry(0.36, 0.42, 0.09, 8), 0, 0.045, 0);
+      const tier = makeTranslated(new THREE.CylinderGeometry(0.24, 0.30, 0.11, 8), 0, 0.145, 0);
+      const spire = makeTranslated(new THREE.OctahedronGeometry(0.20, 0), 0, 0.38, 0, 0.72, 1.55, 0.72);
+      const ob1 = makeTranslated(new THREE.ConeGeometry(0.065, 0.24, 4), 0.26, 0.16, 0.14);
+      const ob2 = makeTranslated(new THREE.ConeGeometry(0.065, 0.24, 4), -0.26, 0.16, -0.14);
+      const ob3 = makeTranslated(new THREE.ConeGeometry(0.065, 0.20, 4), 0.20, 0.14, -0.22);
+      const ob4 = makeTranslated(new THREE.ConeGeometry(0.065, 0.20, 4), -0.20, 0.14, 0.22);
+      return mergeSimple([dais, tier, spire, ob1, ob2, ob3, ob4]);
+    }
+  }
+}
+
+function createMineGeo(): THREE.BufferGeometry {
+  const base = makeTranslated(new THREE.CylinderGeometry(0.21, 0.24, 0.06, 6), 0, 0.03, 0);
+  const c1 = makeTranslated(new THREE.OctahedronGeometry(0.14, 0), 0, 0.16, 0, 0.9, 1.25, 0.9);
+  const c2 = makeTranslated(new THREE.OctahedronGeometry(0.10, 0), 0.11, 0.12, 0.07, 0.85, 1.1, 0.85);
+  const c3 = makeTranslated(new THREE.OctahedronGeometry(0.09, 0), -0.10, 0.11, -0.05, 0.9, 1.0, 0.9);
+  return mergeSimple([base, c1, c2, c3]);
+}
+
+function createRadialGlowMaterial(colorHex: number, baseOpacity: number): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uColor: { value: new THREE.Color(colorHex) },
+      uOpacity: { value: baseOpacity },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uOpacity;
+      varying vec2 vUv;
+      void main() {
+        float dist = length(vUv - 0.5) * 2.0;
+        float glow = pow(clamp(1.0 - dist, 0.0, 1.0), 2.1);
+        float core = pow(clamp(1.0 - dist * 1.45, 0.0, 1.0), 3.0) * 0.45;
+        float alpha = (glow + core) * uOpacity;
+        if (alpha < 0.005) discard;
+        gl_FragColor = vec4(uColor, alpha);
+      }
+    `,
+  });
+}
+
+function createBeaconShaftMaterial(colorHex: number, baseOpacity: number): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uColor: { value: new THREE.Color(colorHex) },
+      uOpacity: { value: baseOpacity },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uOpacity;
+      varying vec2 vUv;
+      void main() {
+        float fadeTop = pow(clamp(1.0 - vUv.y, 0.0, 1.0), 1.85);
+        float fadeBot = smoothstep(0.0, 0.14, vUv.y);
+        float alpha = fadeTop * fadeBot * uOpacity;
+        if (alpha < 0.004) discard;
+        gl_FragColor = vec4(uColor, alpha);
+      }
+    `,
+  });
+}
+
+/**
+ * Manages all instanced low-poly tabletop miniatures:
+ * conifers, broadleaf/jungle trees, snow-capped mountain crags,
+ * culture-distinct settlements, gold mines, and pulsing discovery beacons.
+ */
+export class WorldProps {
+  readonly group = new THREE.Group();
+  readonly structureGroup = new THREE.Group();
+  private readonly specialAuraGroup = new THREE.Group();
+  private readonly spotBeaconGroup = new THREE.Group();
+
+  private conifers: TreeInstance[] = [];
+  private broadleafs: TreeInstance[] = [];
+  private mountains: MountainInstance[] = [];
+  private settlementsByStyle = new Map<PropStyle, SettlementInstance[]>();
+  private settlementById = new Map<number, SettlementInstance>();
+  private spotBeaconById = new Map<number, SpotBeaconEntry>();
+  private revealAllVillages = true;
+  private spottedVillageIds = new Set<number>();
+  private lastWorld: WorldQueryLike | null = null;
+  private lastFogEnabled = true;
+  private mines: MineInstance[] = [];
+  private beacons: BeaconInstance[] = [];
+  private specialAuras: SpecialAura[] = [];
+  private outpostTileKeys = new Set<string>();
+  private lastTimeSeconds = 0;
+
+  private coniferTrunkMesh: THREE.InstancedMesh | null = null;
+  private coniferCanopyMesh: THREE.InstancedMesh | null = null;
+  private broadTrunkMesh: THREE.InstancedMesh | null = null;
+  private broadCanopyMesh: THREE.InstancedMesh | null = null;
+  private mountainMesh: THREE.InstancedMesh | null = null;
+  private snowCapMesh: THREE.InstancedMesh | null = null;
+  private settlementMeshes = new Map<PropStyle, THREE.InstancedMesh>();
+  private settlementBaseMesh: THREE.InstancedMesh | null = null;
+  private allSettlements: SettlementInstance[] = [];
+  private mineMesh: THREE.InstancedMesh | null = null;
+  private beaconMesh: THREE.InstancedMesh | null = null;
+
+  private lostMaterial: THREE.MeshStandardMaterial | null = null;
+  private geometries: THREE.BufferGeometry[] = [];
+  private materials: THREE.Material[] = [];
+
+  private structureGeometries: THREE.BufferGeometry[] = [];
+  private structureMaterials: THREE.Material[] = [];
+  private animatedShips: AnimatedShip[] = [];
+  private animatedMissions: AnimatedMission[] = [];
+  private animatedBanners: AnimatedBanner[] = [];
+
+  private spotBeaconGeos: THREE.BufferGeometry[] = [];
+  private spotBeaconMats: THREE.Material[] = [];
+
+  private dummy = new THREE.Object3D();
+  private tempColor = new THREE.Color();
+
+  constructor() {
+    this.group.name = 'WorldProps';
+    this.structureGroup.name = 'DynamicStructures';
+    this.specialAuraGroup.name = 'SpecialSettlementAuras';
+    this.spotBeaconGroup.name = 'SpottedVillageBeacons';
+    this.group.add(this.structureGroup, this.specialAuraGroup, this.spotBeaconGroup);
+  }
+
+  setWorld(world: WorldQueryLike, gameDef: GameDefinition, fogEnabled: boolean, month: number): void {
+    this.clearMeshes();
+
+    this.conifers = [];
+    this.broadleafs = [];
+    this.mountains = [];
+    this.settlementsByStyle = new Map<PropStyle, SettlementInstance[]>();
+    this.settlementById.clear();
+    this.allSettlements = [];
+    this.mines = [];
+    this.beacons = [];
+    this.outpostTileKeys.clear();
+    this.lastWorld = world;
+    this.lastFogEnabled = fogEnabled;
+
+    const { width, height } = world;
+
+    // 1. Deterministically populate trees on FOREST tiles and crags on MOUNTAIN tiles.
+    for (let y = 0; y < height; y++) {
+      const latDeg = world.getLatitudeDeg(y);
+      const absLat = Math.abs(latDeg);
+      for (let x = 0; x < width; x++) {
+        const terrain = world.getTerrain(x, y);
+        if (terrain !== TerrainId.FOREST && terrain !== TerrainId.MOUNTAIN) {
+          continue;
+        }
+        const elev = world.getElevation(x, y);
+        const surfY = getTileSurfaceY(terrain, elev, x, y, false);
+
+        if (terrain === TerrainId.FOREST) {
+          const count = coordJitter(x, y, 31) > 0.42 ? 2 : 1;
+          for (let i = 0; i < count; i++) {
+            const ox = (coordJitter(x, y, 41 + i * 11) - 0.5) * 0.62;
+            const oz = (coordJitter(x, y, 59 + i * 13) - 0.5) * 0.62;
+            const j = coordJitter(x, y, 73 + i * 17);
+            const scale = 0.72 + j * 0.58;
+            const rotY = coordJitter(x, y, 97 + i * 19) * Math.PI * 2;
+            // Smooth latitude blend from broadleaf (tropics) to conifer (boreal).
+            const coniferProb = Math.max(0, Math.min(1, (absLat - 26) / 22));
+            const isConifer = coordJitter(x, y, 131 + i * 23) < coniferProb;
+
+            const inst: TreeInstance = {
+              tileX: x,
+              tileY: y,
+              worldX: x + 0.5 + ox,
+              worldY: surfY - 0.015,
+              worldZ: y + 0.5 + oz,
+              scale,
+              rotY,
+              latDeg,
+              jitter: j,
+              isConifer,
+            };
+            if (isConifer) {
+              this.conifers.push(inst);
+            } else {
+              this.broadleafs.push(inst);
+            }
+          }
+        } else {
+          const j = coordJitter(x, y, 151);
+          const scaleXZ = 0.78 + j * 0.34;
+          const scaleY = 0.55 + Math.max(0, elev) * 0.95 + j * 0.25;
+          this.mountains.push({
+            tileX: x,
+            tileY: y,
+            worldX: x + 0.5 + (coordJitter(x, y, 163) - 0.5) * 0.14,
+            worldY: surfY - 0.18,
+            worldZ: y + 0.5 + (coordJitter(x, y, 179) - 0.5) * 0.14,
+            scaleX: scaleXZ,
+            scaleY,
+            scaleZ: scaleXZ * (0.9 + coordJitter(x, y, 191) * 0.2),
+            rotY: coordJitter(x, y, 199) * Math.PI * 2,
+            elevation: elev,
+            latDeg,
+            jitter: j,
+          });
+        }
+      }
+    }
+
+    // 2. Settlements grouped by CultureDef.propStyle
+    for (let i = 0; i < world.data.settlements.length; i++) {
+      const s = world.data.settlements[i];
+      const culture = gameDef.cultures[s.cultureCode];
+      const style: PropStyle = culture ? culture.propStyle : 'hut';
+      const colorHex = culture ? culture.colorHex : 0xb88f5a;
+      const scaleFactor = culture ? 0.92 + Math.min(culture.scale, 36) / 68 : 1.0;
+      const elev = world.getElevation(s.x, s.y);
+      const surfY = getTileSurfaceY(TerrainId.VILLAGE, elev, s.x, s.y, false);
+      const isIncaCapital = s.cultureCode === CultureId.INCA_CAPITAL;
+      const isLostCity = s.cultureCode === CultureId.LOST_CITY;
+      const isMajor =
+        style === 'pyramid' ||
+        style === 'citadel' ||
+        style === 'lost' ||
+        isIncaCapital ||
+        isLostCity;
+
+      const existingList = this.settlementsByStyle.get(style);
+      const styleIndex = existingList ? existingList.length : 0;
+      const inst: SettlementInstance = {
+        settlementId: s.id,
+        refIndex: i,
+        styleIndex,
+        tileX: s.x,
+        tileY: s.y,
+        worldX: s.x + 0.5,
+        worldY: surfY,
+        worldZ: s.y + 0.5,
+        scale: scaleFactor,
+        rotY: coordJitter(s.x, s.y, 211) * Math.PI * 2,
+        colorHex,
+        style,
+        isMajor,
+      };
+      this.allSettlements.push(inst);
+      this.settlementById.set(s.id, inst);
+      if (existingList) {
+        existingList.push(inst);
+      } else {
+        this.settlementsByStyle.set(style, [inst]);
+      }
+
+      if (isMajor) {
+        this.beacons.push({
+          tileX: s.x,
+          tileY: s.y,
+          worldX: s.x + 0.5,
+          worldY: surfY + 0.03,
+          worldZ: s.y + 0.5,
+          baseScale: isLostCity ? 1.38 : isIncaCapital ? 1.18 : 1.0,
+          colorHex: isLostCity
+            ? 0xffe27a
+            : isIncaCapital
+              ? PALETTE.LOST_CITY_GOLD
+              : colorHex,
+          phase: i * 0.7,
+          kind: 'settlement',
+          refIndex: i,
+        });
+      }
+
+      if (isIncaCapital || isLostCity) {
+        const auraGroup = this.buildSpecialAura(s.x + 0.5, surfY + 0.028, s.y + 0.5, i, isLostCity);
+        this.specialAuraGroup.add(auraGroup);
+      }
+    }
+
+    // 3. Gold Mines
+    for (let i = 0; i < world.data.goldMines.length; i++) {
+      const m = world.data.goldMines[i];
+      const terrain = world.getTerrain(m.x, m.y);
+      const elev = world.getElevation(m.x, m.y);
+      const surfY = getTileSurfaceY(terrain, elev, m.x, m.y, false);
+      this.mines.push({
+        tileX: m.x,
+        tileY: m.y,
+        worldX: m.x + 0.5,
+        worldY: surfY + 0.02,
+        worldZ: m.y + 0.5,
+        rotY: coordJitter(m.x, m.y, 251) * Math.PI * 2,
+      });
+      this.beacons.push({
+        tileX: m.x,
+        tileY: m.y,
+        worldX: m.x + 0.5,
+        worldY: surfY + 0.035,
+        worldZ: m.y + 0.5,
+        baseScale: 0.92,
+        colorHex: PALETTE.GOLD_MINE,
+        phase: i * 1.1,
+        kind: 'mine',
+        refIndex: i,
+      });
+    }
+
+    // 4. Static structure beacons (home port / ticket office); dynamic structures live in structureGroup.
+    for (let i = 0; i < world.data.structures.length; i++) {
+      const st = world.data.structures[i];
+      if (st.kind !== 'PORT' && st.kind !== 'TICKET_OFFICE') {
+        continue;
+      }
+      const tx = Math.max(0, Math.min(width - 1, Math.floor(st.x)));
+      const ty = Math.max(0, Math.min(height - 1, Math.floor(st.y)));
+      const surfY = getTileSurfaceY(world.getTerrain(tx, ty), world.getElevation(tx, ty), tx, ty, false);
+      this.beacons.push({
+        tileX: tx,
+        tileY: ty,
+        worldX: st.x,
+        worldY: Math.max(0.03, surfY + 0.03),
+        worldZ: st.y,
+        baseScale: st.kind === 'PORT' ? 1.55 : 0.9,
+        colorHex: st.kind === 'PORT' ? PALETTE.HOME_LAT_LINE : PALETTE.BRASS_BRIGHT,
+        phase: i * 0.5,
+        kind: 'structure',
+        refIndex: i,
+        structureId: st.id,
+      });
+    }
+
+    this.buildInstancedMeshes();
+    this.buildSpotBeacons();
+    this.updateVisibilityAndSeason(world, fogEnabled, month);
+  }
+
+  private buildInstancedMeshes(): void {
+    const trunkMat = new THREE.MeshStandardMaterial({
+      color: PALETTE.TREE_TRUNK,
+      roughness: 0.92,
+      metalness: 0.02,
+      flatShading: true,
+    });
+    const foliageMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.85,
+      metalness: 0.02,
+      flatShading: true,
+    });
+    const rockMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.9,
+      metalness: 0.04,
+      flatShading: true,
+    });
+    const snowMat = new THREE.MeshStandardMaterial({
+      color: PALETTE.SNOW,
+      roughness: 0.78,
+      metalness: 0.05,
+      flatShading: true,
+    });
+    const settlementMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.76,
+      metalness: 0.08,
+      flatShading: true,
+    });
+    const baseDiscMat = new THREE.MeshStandardMaterial({
+      color: 0xccb68c,
+      roughness: 0.92,
+      metalness: 0.03,
+      flatShading: true,
+    });
+    const lostMat = new THREE.MeshStandardMaterial({
+      color: PALETTE.LOST_CITY_GOLD,
+      emissive: 0x9b6d14,
+      emissiveIntensity: 0.45,
+      roughness: 0.28,
+      metalness: 0.88,
+      flatShading: true,
+    });
+    const mineMat = new THREE.MeshStandardMaterial({
+      color: PALETTE.GOLD_MINE,
+      emissive: 0x6b4708,
+      emissiveIntensity: 0.35,
+      roughness: 0.3,
+      metalness: 0.85,
+      flatShading: true,
+    });
+    const beaconMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+
+    this.lostMaterial = lostMat;
+    this.materials.push(
+      trunkMat,
+      foliageMat,
+      rockMat,
+      snowMat,
+      settlementMat,
+      baseDiscMat,
+      lostMat,
+      mineMat,
+      beaconMat,
+    );
+
+    const trunkGeo = createTrunkGeo();
+    this.geometries.push(trunkGeo);
+
+    if (this.conifers.length > 0) {
+      const canopyGeo = createConiferCanopyGeo();
+      this.geometries.push(canopyGeo);
+      this.coniferTrunkMesh = new THREE.InstancedMesh(trunkGeo, trunkMat, this.conifers.length);
+      this.coniferCanopyMesh = new THREE.InstancedMesh(canopyGeo, foliageMat, this.conifers.length);
+      this.coniferCanopyMesh.castShadow = true;
+      this.coniferCanopyMesh.receiveShadow = true;
+      this.group.add(this.coniferTrunkMesh, this.coniferCanopyMesh);
+    }
+
+    if (this.broadleafs.length > 0) {
+      const canopyGeo = createBroadleafCanopyGeo();
+      this.geometries.push(canopyGeo);
+      this.broadTrunkMesh = new THREE.InstancedMesh(trunkGeo, trunkMat, this.broadleafs.length);
+      this.broadCanopyMesh = new THREE.InstancedMesh(canopyGeo, foliageMat, this.broadleafs.length);
+      this.broadCanopyMesh.castShadow = true;
+      this.broadCanopyMesh.receiveShadow = true;
+      this.group.add(this.broadTrunkMesh, this.broadCanopyMesh);
+    }
+
+    if (this.mountains.length > 0) {
+      const peakGeo = createMountainPeakGeo();
+      const snowGeo = createSnowCapGeo();
+      this.geometries.push(peakGeo, snowGeo);
+      this.mountainMesh = new THREE.InstancedMesh(peakGeo, rockMat, this.mountains.length);
+      this.mountainMesh.castShadow = true;
+      this.mountainMesh.receiveShadow = true;
+      this.snowCapMesh = new THREE.InstancedMesh(snowGeo, snowMat, this.mountains.length);
+      this.snowCapMesh.castShadow = true;
+      this.snowCapMesh.receiveShadow = true;
+      this.group.add(this.mountainMesh, this.snowCapMesh);
+    }
+
+    if (this.allSettlements.length > 0) {
+      const discGeo = makeTranslated(new THREE.CylinderGeometry(0.44, 0.48, 0.045, 8), 0, 0.02, 0);
+      this.geometries.push(discGeo);
+      this.settlementBaseMesh = new THREE.InstancedMesh(discGeo, baseDiscMat, this.allSettlements.length);
+      this.settlementBaseMesh.receiveShadow = true;
+      this.group.add(this.settlementBaseMesh);
+    }
+
+    for (const [style, list] of this.settlementsByStyle.entries()) {
+      const geo = createSettlementGeo(style);
+      this.geometries.push(geo);
+      const mat = style === 'lost' ? lostMat : settlementMat;
+      const mesh = new THREE.InstancedMesh(geo, mat, list.length);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.settlementMeshes.set(style, mesh);
+      this.group.add(mesh);
+    }
+
+    if (this.mines.length > 0) {
+      const mineGeo = createMineGeo();
+      this.geometries.push(mineGeo);
+      this.mineMesh = new THREE.InstancedMesh(mineGeo, mineMat, this.mines.length);
+      this.mineMesh.castShadow = true;
+      this.group.add(this.mineMesh);
+    }
+
+    if (this.beacons.length > 0) {
+      const ringGeo = new THREE.RingGeometry(0.46, 0.58, 20);
+      ringGeo.rotateX(-Math.PI / 2);
+      this.geometries.push(ringGeo);
+      this.beaconMesh = new THREE.InstancedMesh(ringGeo, beaconMat, this.beacons.length);
+      this.group.add(this.beaconMesh);
+    }
+  }
+
+  private isTileVisible(world: WorldQueryLike, x: number, y: number, fogEnabled: boolean): boolean {
+    if (!fogEnabled) {
+      return true;
+    }
+    return world.getFog(x, y) !== FogLevel.UNCHARTED;
+  }
+
+  private isSettlementSpottedOnly(world: WorldQueryLike, inst: SettlementInstance): boolean {
+    if (this.revealAllVillages) return false;
+    const settlement = world.data.settlements[inst.refIndex];
+    if (!settlement || settlement.discovered) return false;
+    return this.spottedVillageIds.has(inst.settlementId);
+  }
+
+  private isSettlementShown(
+    world: WorldQueryLike,
+    inst: SettlementInstance,
+    fogEnabled: boolean,
+  ): boolean {
+    const settlement = world.data.settlements[inst.refIndex];
+    if (!settlement) return false;
+    const fogOk = this.isTileVisible(world, inst.tileX, inst.tileY, fogEnabled);
+    if (this.revealAllVillages || settlement.discovered) {
+      return fogOk;
+    }
+    return this.spottedVillageIds.has(inst.settlementId);
+  }
+
+  private clearSpotBeacons(): void {
+    while (this.spotBeaconGroup.children.length > 0) {
+      this.spotBeaconGroup.remove(this.spotBeaconGroup.children[0]);
+    }
+    this.spotBeaconById.clear();
+    for (const g of this.spotBeaconGeos) g.dispose();
+    for (const m of this.spotBeaconMats) m.dispose();
+    this.spotBeaconGeos = [];
+    this.spotBeaconMats = [];
+  }
+
+  private buildSpotBeacons(): void {
+    this.clearSpotBeacons();
+    if (this.allSettlements.length === 0) return;
+
+    // Shared geometries across all settlement amber signal beacons
+    const innerRingGeo = new THREE.RingGeometry(0.42, 0.56, 24);
+    innerRingGeo.rotateX(-Math.PI / 2);
+    const outerRingGeo = new THREE.RingGeometry(0.68, 0.80, 24);
+    outerRingGeo.rotateX(-Math.PI / 2);
+    const pillarGeo = new THREE.CylinderGeometry(0.15, 0.27, 2.1, 14, 1, true);
+    pillarGeo.translate(0, 1.05, 0);
+    const diamondGeo = new THREE.OctahedronGeometry(0.16, 0);
+    diamondGeo.scale(0.85, 1.35, 0.85);
+    this.spotBeaconGeos.push(innerRingGeo, outerRingGeo, pillarGeo, diamondGeo);
+
+    for (let i = 0; i < this.allSettlements.length; i++) {
+      const s = this.allSettlements[i];
+      const group = new THREE.Group();
+      group.name = `SpotBeacon_${s.settlementId}`;
+      group.position.set(s.worldX, s.worldY + 0.04, s.worldZ);
+      group.visible = false;
+
+      const innerRingMat = new THREE.MeshBasicMaterial({
+        color: 0xffb32c,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+      });
+      const outerRingMat = new THREE.MeshBasicMaterial({
+        color: 0xffd56a,
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+      });
+      const pillarMat = createBeaconShaftMaterial(0xffaa1d, 0.58);
+      const diamondMat = new THREE.MeshStandardMaterial({
+        color: 0xffcc4d,
+        emissive: 0xe6840a,
+        emissiveIntensity: 0.9,
+        roughness: 0.25,
+        metalness: 0.72,
+        flatShading: true,
+      });
+      this.spotBeaconMats.push(innerRingMat, outerRingMat, pillarMat, diamondMat);
+
+      const innerRing = new THREE.Mesh(innerRingGeo, innerRingMat);
+      innerRing.position.y = 0.015;
+      const outerRing = new THREE.Mesh(outerRingGeo, outerRingMat);
+      outerRing.position.y = 0.01;
+      const pillar = new THREE.Mesh(pillarGeo, pillarMat);
+      const diamond = new THREE.Mesh(diamondGeo, diamondMat);
+      diamond.position.y = 1.65;
+
+      group.add(innerRing, outerRing, pillar, diamond);
+      this.spotBeaconGroup.add(group);
+
+      this.spotBeaconById.set(s.settlementId, {
+        settlementId: s.settlementId,
+        group,
+        innerRing,
+        innerRingMat,
+        outerRing,
+        outerRingMat,
+        pillar,
+        pillarMat,
+        diamond,
+        diamondMat,
+        phase: (s.settlementId * 0.67) % (Math.PI * 2),
+      });
+    }
+  }
+
+  private applyVillageVisibility(world: WorldQueryLike, fogEnabled: boolean): void {
+    if (this.settlementBaseMesh) {
+      for (let i = 0; i < this.allSettlements.length; i++) {
+        const s = this.allSettlements[i];
+        const visible = this.isSettlementShown(world, s, fogEnabled);
+        this.dummy.position.set(s.worldX, s.worldY, s.worldZ);
+        this.dummy.rotation.set(0, s.rotY, 0);
+        if (visible) {
+          const discScale = s.scale * (s.isMajor ? 1.1 : 0.92);
+          this.dummy.scale.set(discScale, 1, discScale);
+        } else {
+          this.dummy.scale.set(0, 0, 0);
+        }
+        this.dummy.updateMatrix();
+        this.settlementBaseMesh.setMatrixAt(i, this.dummy.matrix);
+      }
+      this.settlementBaseMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    for (const [style, list] of this.settlementsByStyle.entries()) {
+      const mesh = this.settlementMeshes.get(style);
+      if (!mesh) continue;
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        const visible = this.isSettlementShown(world, s, fogEnabled);
+        this.dummy.position.set(s.worldX, s.worldY + 0.035, s.worldZ);
+        this.dummy.rotation.set(0, s.rotY, 0);
+        if (visible) {
+          this.dummy.scale.set(s.scale, s.scale, s.scale);
+        } else {
+          this.dummy.scale.set(0, 0, 0);
+        }
+        this.dummy.updateMatrix();
+        mesh.setMatrixAt(i, this.dummy.matrix);
+
+        if (style !== 'lost') {
+          this.tempColor.setHex(s.colorHex);
+          mesh.setColorAt(i, this.tempColor);
+        }
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) {
+        mesh.instanceColor.needsUpdate = true;
+      }
+    }
+
+    this.updateSpotBeacons(world, this.lastTimeSeconds);
+  }
+
+  private updateSpotBeacons(world: WorldQueryLike | null, timeSeconds: number): void {
+    for (const [id, entry] of this.spotBeaconById.entries()) {
+      const inst = this.settlementById.get(id);
+      const show = world !== null && inst !== undefined && this.isSettlementSpottedOnly(world, inst);
+      entry.group.visible = show;
+      if (!show) continue;
+
+      const wave = 0.5 + 0.5 * Math.sin(timeSeconds * 4.8 + entry.phase);
+      const blink = 0.35 + 0.65 * Math.pow(0.5 + 0.5 * Math.sin(timeSeconds * 6.2 + entry.phase), 1.4);
+
+      const innerScale = 0.92 + 0.32 * wave;
+      entry.innerRing.scale.set(innerScale, 1, innerScale);
+      entry.innerRingMat.opacity = 0.45 + 0.5 * blink;
+
+      const outerCycle = (timeSeconds * 0.9 + entry.phase * 0.16) % 1;
+      const outerScale = 0.85 + outerCycle * 1.15;
+      entry.outerRing.scale.set(outerScale, 1, outerScale);
+      entry.outerRingMat.opacity = (1 - outerCycle) * 0.72;
+
+      entry.pillarMat.uniforms.uOpacity.value = 0.24 + 0.52 * blink;
+      entry.pillar.scale.set(0.92 + 0.18 * wave, 0.9 + 0.22 * wave, 0.92 + 0.18 * wave);
+
+      entry.diamond.position.y = 1.62 + Math.sin(timeSeconds * 3.8 + entry.phase) * 0.18;
+      entry.diamond.rotation.y = timeSeconds * 2.4 + entry.phase;
+      entry.diamondMat.emissiveIntensity = 0.65 + 0.75 * blink;
+    }
+  }
+
+  /**
+   * Controls settlement visibility for difficulty levels:
+   * - `revealAll = true` (Novice): all villages render normally (subject to fog).
+   * - `revealAll = false` (Journeyman/Master): hide undiscovered villages unless in `spottedIds`;
+   *   spotted-but-undiscovered villages render with a pulsing amber signal beacon ring and pillar.
+   */
+  setVillageVisibility(revealAll: boolean, spottedIds?: ReadonlySet<number>): void {
+    let changed = revealAll !== this.revealAllVillages;
+    const nextSize = spottedIds ? spottedIds.size : 0;
+    if (!changed && nextSize !== this.spottedVillageIds.size) {
+      changed = true;
+    }
+    if (!changed && spottedIds) {
+      for (const id of spottedIds) {
+        if (!this.spottedVillageIds.has(id)) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return;
+
+    this.revealAllVillages = revealAll;
+    this.spottedVillageIds.clear();
+    if (spottedIds) {
+      for (const id of spottedIds) {
+        this.spottedVillageIds.add(id);
+      }
+    }
+
+    if (this.lastWorld) {
+      this.applyVillageVisibility(this.lastWorld, this.lastFogEnabled);
+      this.updateBeacons(this.lastWorld, this.lastFogEnabled, this.lastTimeSeconds);
+    }
+  }
+
+  /**
+   * Efficiently refreshes prop visibility under fog-of-war and seasonal colors/snow caps
+   * without re-scanning the entire world terrain grid.
+   */
+  updateVisibilityAndSeason(world: WorldQueryLike, fogEnabled: boolean, month: number): void {
+    this.lastWorld = world;
+    this.lastFogEnabled = fogEnabled;
+    const updateTrees = (
+      list: TreeInstance[],
+      trunkMesh: THREE.InstancedMesh | null,
+      canopyMesh: THREE.InstancedMesh | null,
+    ) => {
+      if (!trunkMesh || !canopyMesh) return;
+      for (let i = 0; i < list.length; i++) {
+        const t = list[i];
+        const visible = this.isTileVisible(world, t.tileX, t.tileY, fogEnabled);
+        this.dummy.position.set(t.worldX, t.worldY, t.worldZ);
+        this.dummy.rotation.set(0, t.rotY, 0);
+        if (visible) {
+          this.dummy.scale.set(t.scale, t.scale, t.scale);
+        } else {
+          this.dummy.scale.set(0, 0, 0);
+        }
+        this.dummy.updateMatrix();
+        trunkMesh.setMatrixAt(i, this.dummy.matrix);
+        canopyMesh.setMatrixAt(i, this.dummy.matrix);
+
+        const c = getFoliageSeasonalColor(t.latDeg, month, t.jitter, t.isConifer);
+        this.tempColor.setRGB(c.r, c.g, c.b);
+        canopyMesh.setColorAt(i, this.tempColor);
+      }
+      trunkMesh.instanceMatrix.needsUpdate = true;
+      canopyMesh.instanceMatrix.needsUpdate = true;
+      if (canopyMesh.instanceColor) {
+        canopyMesh.instanceColor.needsUpdate = true;
+      }
+    };
+
+    updateTrees(this.conifers, this.coniferTrunkMesh, this.coniferCanopyMesh);
+    updateTrees(this.broadleafs, this.broadTrunkMesh, this.broadCanopyMesh);
+
+    if (this.mountainMesh && this.snowCapMesh) {
+      for (let i = 0; i < this.mountains.length; i++) {
+        const m = this.mountains[i];
+        const visible = this.isTileVisible(world, m.tileX, m.tileY, fogEnabled);
+        const season = getSeasonWeights(m.latDeg, month);
+
+        this.dummy.position.set(m.worldX, m.worldY, m.worldZ);
+        this.dummy.rotation.set(0, m.rotY, 0);
+        if (visible) {
+          this.dummy.scale.set(m.scaleX, m.scaleY, m.scaleZ);
+        } else {
+          this.dummy.scale.set(0, 0, 0);
+        }
+        this.dummy.updateMatrix();
+        this.mountainMesh.setMatrixAt(i, this.dummy.matrix);
+
+        // Warm slate/terracotta tint by latitude
+        const warm = Math.max(0, Math.min(1, 1 - (Math.abs(m.latDeg) - 10) / 38));
+        this.tempColor.setRGB(0.49 + warm * 0.14 + m.jitter * 0.05, 0.45 + warm * 0.07 + m.jitter * 0.04, 0.41 + m.jitter * 0.04);
+        this.mountainMesh.setColorAt(i, this.tempColor);
+
+        // Apex-anchored snow cap grows smoothly downward from peak summit with zero rock poking through.
+        const snowScore = m.elevation * 0.72 + season.snowLineFactor * 0.65 - 0.64;
+        const capFactor = visible && snowScore > 0 ? Math.min(1.08, 0.42 + snowScore * 0.92) : 0;
+        if (capFactor > 0) {
+          this.dummy.position.set(m.worldX, m.worldY + 1.072 * m.scaleY, m.worldZ);
+          this.dummy.scale.set(
+            m.scaleX * (0.94 * capFactor + 0.12),
+            m.scaleY * capFactor,
+            m.scaleZ * (0.94 * capFactor + 0.12),
+          );
+        } else {
+          this.dummy.scale.set(0, 0, 0);
+        }
+        this.dummy.updateMatrix();
+        this.snowCapMesh.setMatrixAt(i, this.dummy.matrix);
+      }
+      this.mountainMesh.instanceMatrix.needsUpdate = true;
+      this.snowCapMesh.instanceMatrix.needsUpdate = true;
+      if (this.mountainMesh.instanceColor) {
+        this.mountainMesh.instanceColor.needsUpdate = true;
+      }
+    }
+
+    this.applyVillageVisibility(world, fogEnabled);
+
+    if (this.mineMesh) {
+      for (let i = 0; i < this.mines.length; i++) {
+        const m = this.mines[i];
+        const visible = this.isTileVisible(world, m.tileX, m.tileY, fogEnabled);
+        this.dummy.position.set(m.worldX, m.worldY, m.worldZ);
+        this.dummy.rotation.set(0, m.rotY, 0);
+        this.dummy.scale.set(visible ? 1 : 0, visible ? 1 : 0, visible ? 1 : 0);
+        this.dummy.updateMatrix();
+        this.mineMesh.setMatrixAt(i, this.dummy.matrix);
+      }
+      this.mineMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    if (this.beaconMesh) {
+      for (let i = 0; i < this.beacons.length; i++) {
+        const b = this.beacons[i];
+        this.tempColor.setHex(b.colorHex);
+        this.beaconMesh.setColorAt(i, this.tempColor);
+      }
+      if (this.beaconMesh.instanceColor) {
+        this.beaconMesh.instanceColor.needsUpdate = true;
+      }
+    }
+
+    this.refreshStructures(world, fogEnabled);
+  }
+
+  private buildSpecialAura(
+    worldX: number,
+    worldY: number,
+    worldZ: number,
+    refIndex: number,
+    isLostCity: boolean,
+  ): THREE.Group {
+    const tileX = Math.floor(worldX);
+    const tileY = Math.floor(worldZ);
+    const group = new THREE.Group();
+    group.name = isLostCity ? 'Aura_LOST_CITY' : 'Aura_INCA_CAPITAL';
+    group.position.set(worldX, worldY, worldZ);
+
+    const auraColor = isLostCity ? 0xffe47a : 0xf4c34f;
+
+    // Soft velvety radial golden glow disc on the diorama ground
+    const discRadius = isLostCity ? 1.55 : 1.18;
+    const discGeo = new THREE.PlaneGeometry(discRadius * 2, discRadius * 2);
+    discGeo.rotateX(-Math.PI / 2);
+    const glowMat = createRadialGlowMaterial(auraColor, isLostCity ? 0.58 : 0.34);
+    const glowDisc = new THREE.Mesh(discGeo, glowMat);
+    glowDisc.position.y = 0.02;
+    group.add(glowDisc);
+
+    // Subtle rising golden light shaft so the landmark reads immediately across the map
+    const shaftHeight = isLostCity ? 2.15 : 1.35;
+    const shaftTop = isLostCity ? 0.58 : 0.44;
+    const shaftBot = isLostCity ? 0.42 : 0.32;
+    const shaftGeo = new THREE.CylinderGeometry(shaftTop, shaftBot, shaftHeight, 18, 1, true);
+    shaftGeo.translate(0, shaftHeight * 0.5, 0);
+    const shaftMat = createBeaconShaftMaterial(auraColor, isLostCity ? 0.28 : 0.14);
+    const shaft = new THREE.Mesh(shaftGeo, shaftMat);
+    group.add(shaft);
+
+    // Delicate counter-pulsing outer golden halo ring (suppressed if a MISSION/FORT sits on this tile)
+    const ringGeo = new THREE.RingGeometry(
+      isLostCity ? 0.82 : 0.68,
+      isLostCity ? 0.96 : 0.78,
+      28,
+    );
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: isLostCity ? 0xfff0a6 : PALETTE.LOST_CITY_GOLD,
+      transparent: true,
+      opacity: isLostCity ? 0.76 : 0.46,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    });
+    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+    ringMesh.position.y = 0.026;
+    group.add(ringMesh);
+
+    this.geometries.push(discGeo, shaftGeo, ringGeo);
+    this.materials.push(glowMat, shaftMat, ringMat);
+
+    this.specialAuras.push({
+      tileX,
+      tileY,
+      refIndex,
+      isLostCity,
+      group,
+      glowMat,
+      shaftMat,
+      ringMesh,
+      ringMat,
+      phase: refIndex * 0.85,
+    });
+
+    return group;
+  }
+
+  private trackStructGeo<T extends THREE.BufferGeometry>(g: T): T {
+    this.structureGeometries.push(g);
+    return g;
+  }
+
+  private trackStructMat<T extends THREE.Material>(m: T): T {
+    this.structureMaterials.push(m);
+    return m;
+  }
+
+  private clearStructures(): void {
+    while (this.structureGroup.children.length > 0) {
+      this.structureGroup.remove(this.structureGroup.children[0]);
+    }
+    for (const g of this.structureGeometries) {
+      g.dispose();
+    }
+    for (const m of this.structureMaterials) {
+      m.dispose();
+    }
+    this.structureGeometries = [];
+    this.structureMaterials = [];
+    this.animatedShips = [];
+    this.animatedMissions = [];
+    this.animatedBanners = [];
+  }
+
+  /**
+   * Rebuilds dynamic structure miniatures inside `structureGroup` without touching
+   * static terrain props (trees, mountains, settlements, mines).
+   */
+  refreshStructures(world: WorldQueryLike, fogEnabled: boolean): void {
+    this.clearStructures();
+    this.outpostTileKeys.clear();
+
+    const structures = world.data.structures;
+    const { width, height } = world;
+
+    for (let i = 0; i < structures.length; i++) {
+      const st = structures[i];
+      if (st.kind === 'MISSION' || st.kind === 'FORT') {
+        const tx = Math.max(0, Math.min(width - 1, Math.floor(st.x)));
+        const ty = Math.max(0, Math.min(height - 1, Math.floor(st.y)));
+        this.outpostTileKeys.add(`${tx},${ty}`);
+      }
+    }
+
+    for (let i = 0; i < structures.length; i++) {
+      const st = structures[i];
+      if (st.kind === 'PORT' || st.kind === 'TICKET_OFFICE') {
+        continue;
+      }
+
+      const tx = Math.max(0, Math.min(width - 1, Math.floor(st.x)));
+      const ty = Math.max(0, Math.min(height - 1, Math.floor(st.y)));
+      if (!this.isTileVisible(world, tx, ty, fogEnabled)) {
+        continue;
+      }
+
+      const terrain = world.getTerrain(tx, ty);
+      const elev = world.getElevation(tx, ty);
+      const surfY = getTileSurfaceY(terrain, elev, tx, ty, false);
+      const phase = coordJitter(tx, ty, 313 + i * 7) * Math.PI * 2;
+      const rotY = coordJitter(tx, ty, 347 + i * 11) * Math.PI * 2;
+
+      if (st.kind === 'SHIP') {
+        const seaY = Math.max(surfY, -0.02) + 0.015;
+        const unprotectedWarning =
+          (st.unattendedWeeks ?? 0) >= SHIP_WARN_UNATTENDED_WEEKS &&
+          !isTileProtectedByMission(world, st.x, st.y);
+        const shipObj = this.buildMooredShipMiniature(unprotectedWarning, phase, rotY);
+        shipObj.position.set(st.x, seaY, st.y);
+        this.structureGroup.add(shipObj);
+      } else if (st.kind === 'CACHE' || st.kind === 'CACHE_HUT') {
+        const cacheObj = this.buildCacheMiniature(phase, rotY);
+        cacheObj.position.set(st.x, Math.max(0.01, surfY), st.y);
+        this.structureGroup.add(cacheObj);
+      } else if (st.kind === 'FORT') {
+        const fortObj = this.buildFortMiniature(phase, rotY);
+        fortObj.position.set(st.x, Math.max(0.01, surfY), st.y);
+        this.structureGroup.add(fortObj);
+      } else if (st.kind === 'MISSION') {
+        const missionObj = this.buildMissionMiniature(phase, rotY);
+        missionObj.position.set(st.x, Math.max(0.01, surfY), st.y);
+        this.structureGroup.add(missionObj);
+      }
+    }
+
+    this.updateBeacons(world, fogEnabled, this.lastTimeSeconds);
+  }
+
+  private buildMooredShipMiniature(
+    unprotectedWarning: boolean,
+    phase: number,
+    rotY: number,
+  ): THREE.Group {
+    const root = new THREE.Group();
+    root.name = 'Structure_SHIP';
+
+    const visualRoot = new THREE.Group();
+    visualRoot.rotation.y = rotY;
+    root.add(visualRoot);
+
+    const hullMat = this.trackStructMat(
+      new THREE.MeshStandardMaterial({
+        color: PALETTE.CARAVEL_HULL,
+        roughness: 0.8,
+        metalness: 0.05,
+        flatShading: true,
+      }),
+    );
+    const trimMat = this.trackStructMat(
+      new THREE.MeshStandardMaterial({
+        color: PALETTE.CARAVEL_TRIM,
+        roughness: 0.72,
+        metalness: 0.08,
+        flatShading: true,
+      }),
+    );
+    const sailMat = this.trackStructMat(
+      new THREE.MeshStandardMaterial({
+        color: PALETTE.CARAVEL_SAIL,
+        roughness: 0.9,
+        flatShading: true,
+      }),
+    );
+    const flagMat = this.trackStructMat(
+      new THREE.MeshStandardMaterial({
+        color: PALETTE.CARAVEL_FLAG,
+        roughness: 0.68,
+        side: THREE.DoubleSide,
+        flatShading: true,
+      }),
+    );
+    const brassMat = this.trackStructMat(
+      new THREE.MeshStandardMaterial({
+        color: PALETTE.BRASS_BRIGHT,
+        roughness: 0.3,
+        metalness: 0.82,
+        flatShading: true,
+      }),
+    );
+    const ringMat = this.trackStructMat(
+      new THREE.MeshBasicMaterial({
+        color: unprotectedWarning ? 0xe89a2c : PALETTE.BRASS_BRIGHT,
+        transparent: true,
+        opacity: unprotectedWarning ? 0.9 : 0.72,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      }),
+    );
+
+    // Flat brass/amber anchor mooring ring at sea level (stays steady while hull bobs)
+    const ringGeo = this.trackStructGeo(new THREE.RingGeometry(0.52, 0.64, 24));
+    ringGeo.rotateX(-Math.PI / 2);
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.position.y = 0.03;
+    root.add(ring);
+
+    // Small brass mooring anchor stud near bow edge
+    const anchorGeo = this.trackStructGeo(new THREE.TorusGeometry(0.06, 0.018, 6, 10));
+    const anchor = new THREE.Mesh(anchorGeo, brassMat);
+    anchor.position.set(0.54, 0.07, 0);
+    anchor.rotation.x = Math.PI / 2;
+    root.add(anchor);
+
+    // Hull + pointed prow + raised quarterdeck
+    const hull = new THREE.Mesh(this.trackStructGeo(new THREE.BoxGeometry(0.76, 0.2, 0.31)), hullMat);
+    hull.position.set(0, 0.1, 0);
+    hull.castShadow = true;
+    visualRoot.add(hull);
+
+    const prowGeo = this.trackStructGeo(new THREE.ConeGeometry(0.19, 0.3, 4));
+    prowGeo.rotateZ(-Math.PI / 2);
+    prowGeo.rotateX(Math.PI / 4);
+    const prow = new THREE.Mesh(prowGeo, hullMat);
+    prow.position.set(0.49, 0.12, 0);
+    prow.scale.set(1, 0.75, 0.92);
+    prow.castShadow = true;
+    visualRoot.add(prow);
+
+    const stern = new THREE.Mesh(this.trackStructGeo(new THREE.BoxGeometry(0.26, 0.14, 0.29)), trimMat);
+    stern.position.set(-0.26, 0.24, 0);
+    stern.castShadow = true;
+    visualRoot.add(stern);
+
+    // Main mast + yardarm + furled cream sail bundle
+    const mast = new THREE.Mesh(
+      this.trackStructGeo(new THREE.CylinderGeometry(0.02, 0.028, 0.82, 6)),
+      trimMat,
+    );
+    mast.position.set(0.05, 0.56, 0);
+    mast.castShadow = true;
+    visualRoot.add(mast);
+
+    const yard = new THREE.Mesh(
+      this.trackStructGeo(new THREE.CylinderGeometry(0.014, 0.014, 0.56, 5)),
+      trimMat,
+    );
+    yard.rotation.x = Math.PI / 2;
+    yard.position.set(0.09, 0.66, 0);
+    visualRoot.add(yard);
+
+    const furledSail = new THREE.Mesh(
+      this.trackStructGeo(new THREE.CylinderGeometry(0.055, 0.06, 0.46, 7)),
+      sailMat,
+    );
+    furledSail.rotation.x = Math.PI / 2;
+    furledSail.position.set(0.11, 0.63, 0);
+    furledSail.castShadow = true;
+    visualRoot.add(furledSail);
+
+    // Small crimson mast pennant
+    const penGeo = this.trackStructGeo(new THREE.PlaneGeometry(0.22, 0.08, 2, 1));
+    penGeo.translate(-0.11, 0, 0);
+    const pennant = new THREE.Mesh(penGeo, flagMat);
+    pennant.position.set(0.05, 0.94, 0);
+    visualRoot.add(pennant);
+
+    this.animatedShips.push({ visualRoot, pennant, baseY: 0, phase });
+    return root;
+  }
+
+  private buildCacheMiniature(phase: number, rotY: number): THREE.Group {
+    const root = new THREE.Group();
+    root.name = 'Structure_CACHE';
+    root.rotation.y = rotY;
+
+    const crateMat = this.trackStructMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x8d6338,
+        roughness: 0.86,
+        flatShading: true,
+      }),
+    );
+    const darkWoodMat = this.trackStructMat(
+      new THREE.MeshStandardMaterial({
+        color: PALETTE.TREE_TRUNK,
+        roughness: 0.9,
+        flatShading: true,
+      }),
+    );
+    const tarpMat = this.trackStructMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xe3d2ad,
+        roughness: 0.88,
+        side: THREE.DoubleSide,
+        flatShading: true,
+      }),
+    );
+    const flagMat = this.trackStructMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xc26c2d,
+        roughness: 0.72,
+        side: THREE.DoubleSide,
+        flatShading: true,
+      }),
+    );
+
+    // Stacked wooden supply crates
+    const c1 = new THREE.Mesh(this.trackStructGeo(new THREE.BoxGeometry(0.24, 0.16, 0.2)), crateMat);
+    c1.position.set(-0.08, 0.08, 0.04);
+    c1.castShadow = true;
+    c1.receiveShadow = true;
+    const c2 = new THREE.Mesh(this.trackStructGeo(new THREE.BoxGeometry(0.18, 0.14, 0.18)), crateMat);
+    c2.position.set(0.13, 0.07, -0.05);
+    c2.rotation.y = 0.28;
+    c2.castShadow = true;
+    const c3 = new THREE.Mesh(this.trackStructGeo(new THREE.BoxGeometry(0.16, 0.12, 0.15)), darkWoodMat);
+    c3.position.set(-0.06, 0.22, 0.03);
+    c3.rotation.y = -0.35;
+    c3.castShadow = true;
+    root.add(c1, c2, c3);
+
+    // Folded canvas tarp draped over the side
+    const tarpGeo = this.trackStructGeo(new THREE.ConeGeometry(0.22, 0.16, 4));
+    tarpGeo.rotateY(Math.PI / 4);
+    const tarp = new THREE.Mesh(tarpGeo, tarpMat);
+    tarp.position.set(0.06, 0.08, 0.12);
+    tarp.scale.set(1.15, 0.9, 0.8);
+    tarp.castShadow = true;
+    root.add(tarp);
+
+    // Small wooden stake flag
+    const stake = new THREE.Mesh(
+      this.trackStructGeo(new THREE.CylinderGeometry(0.015, 0.02, 0.56, 5)),
+      darkWoodMat,
+    );
+    stake.position.set(-0.18, 0.28, -0.14);
+    stake.castShadow = true;
+    root.add(stake);
+
+    const flagGeo = this.trackStructGeo(new THREE.PlaneGeometry(0.2, 0.11, 2, 1));
+    flagGeo.translate(0.1, 0, 0);
+    const flag = new THREE.Mesh(flagGeo, flagMat);
+    flag.position.set(-0.18, 0.5, -0.14);
+    root.add(flag);
+
+    this.animatedBanners.push({ mesh: flag, phase });
+    return root;
+  }
+
+  private buildFortMiniature(phase: number, rotY: number): THREE.Group {
+    const root = new THREE.Group();
+    root.name = 'Structure_FORT';
+    root.rotation.y = rotY;
+
+    const timberMat = this.trackStructMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x7a5130,
+        roughness: 0.88,
+        flatShading: true,
+      }),
+    );
+    const roofMat = this.trackStructMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x5c3c24,
+        roughness: 0.84,
+        flatShading: true,
+      }),
+    );
+    const groundMat = this.trackStructMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xb99d70,
+        roughness: 0.94,
+        flatShading: true,
+      }),
+    );
+    const crimsonMat = this.trackStructMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xa62e24,
+        roughness: 0.65,
+        side: THREE.DoubleSide,
+        flatShading: true,
+      }),
+    );
+    const goldMat = this.trackStructMat(
+      new THREE.MeshStandardMaterial({
+        color: PALETTE.BRASS_BRIGHT,
+        roughness: 0.3,
+        metalness: 0.84,
+        flatShading: true,
+      }),
+    );
+
+    // Compact packed-earth courtyard plinth
+    const plinth = new THREE.Mesh(
+      this.trackStructGeo(new THREE.BoxGeometry(0.7, 0.05, 0.7)),
+      groundMat,
+    );
+    plinth.position.y = 0.025;
+    plinth.receiveShadow = true;
+    root.add(plinth);
+
+    // Square timber palisade walls
+    const wallLen = 0.62;
+    const wallH = 0.24;
+    const wallT = 0.06;
+    const wallPositions: Array<[number, number, number, number]> = [
+      [0, -0.28, wallLen, wallT],
+      [0, 0.28, wallLen, wallT],
+      [-0.28, 0, wallT, wallLen],
+      [0.28, 0, wallT, wallLen],
+    ];
+    for (const [wx, wz, sx, sz] of wallPositions) {
+      const wall = new THREE.Mesh(
+        this.trackStructGeo(new THREE.BoxGeometry(sx, wallH, sz)),
+        timberMat,
+      );
+      wall.position.set(wx, 0.05 + wallH * 0.5, wz);
+      wall.castShadow = true;
+      wall.receiveShadow = true;
+      root.add(wall);
+    }
+
+    // Corner palisade log posts
+    const postGeo = this.trackStructGeo(new THREE.CylinderGeometry(0.05, 0.055, 0.31, 6));
+    const postCoords: Array<[number, number]> = [
+      [-0.28, -0.28],
+      [0.28, -0.28],
+      [-0.28, 0.28],
+      [0.28, 0.28],
+    ];
+    for (const [px, pz] of postCoords) {
+      const post = new THREE.Mesh(postGeo, roofMat);
+      post.position.set(px, 0.2, pz);
+      post.castShadow = true;
+      root.add(post);
+    }
+
+    // Raised corner watchtower with pitched roof
+    const tower = new THREE.Mesh(
+      this.trackStructGeo(new THREE.BoxGeometry(0.24, 0.44, 0.24)),
+      timberMat,
+    );
+    tower.position.set(0.2, 0.27, -0.2);
+    tower.castShadow = true;
+    root.add(tower);
+
+    const towerRoofGeo = this.trackStructGeo(new THREE.ConeGeometry(0.2, 0.17, 4));
+    towerRoofGeo.rotateY(Math.PI / 4);
+    const towerRoof = new THREE.Mesh(towerRoofGeo, roofMat);
+    towerRoof.position.set(0.2, 0.57, -0.2);
+    towerRoof.castShadow = true;
+    root.add(towerRoof);
+
+    // Tall flagpole + fluttering crimson/gold banner
+    const pole = new THREE.Mesh(
+      this.trackStructGeo(new THREE.CylinderGeometry(0.016, 0.02, 0.42, 5)),
+      roofMat,
+    );
+    pole.position.set(0.2, 0.78, -0.2);
+    root.add(pole);
+
+    const finial = new THREE.Mesh(this.trackStructGeo(new THREE.OctahedronGeometry(0.04, 0)), goldMat);
+    finial.position.set(0.2, 1.0, -0.2);
+    root.add(finial);
+
+    const bannerGroup = new THREE.Group();
+    const bannerGeo = this.trackStructGeo(new THREE.PlaneGeometry(0.28, 0.15, 2, 1));
+    bannerGeo.translate(0.14, 0, 0);
+    const banner = new THREE.Mesh(bannerGeo, crimsonMat);
+    banner.position.set(0.2, 0.89, -0.2);
+    const stripeGeo = this.trackStructGeo(new THREE.PlaneGeometry(0.28, 0.036, 1, 1));
+    stripeGeo.translate(0.14, 0, 0.004);
+    const stripe = new THREE.Mesh(stripeGeo, goldMat);
+    banner.add(stripe);
+    bannerGroup.add(banner);
+    root.add(bannerGroup);
+
+    this.animatedBanners.push({ mesh: banner, phase });
+    return root;
+  }
+
+  private buildMissionMiniature(phase: number, rotY: number): THREE.Group {
+    const root = new THREE.Group();
+    root.name = 'Structure_MISSION';
+    root.rotation.y = rotY;
+
+    const adobeMat = this.trackStructMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xf4ede0,
+        roughness: 0.86,
+        flatShading: true,
+      }),
+    );
+    const roofMat = this.trackStructMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xbd5d3b,
+        roughness: 0.82,
+        flatShading: true,
+      }),
+    );
+    const goldMat = this.trackStructMat(
+      new THREE.MeshStandardMaterial({
+        color: PALETTE.LOST_CITY_GOLD,
+        emissive: 0x8a6112,
+        emissiveIntensity: 0.35,
+        roughness: 0.28,
+        metalness: 0.88,
+        flatShading: true,
+      }),
+    );
+    const plinthMat = this.trackStructMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xd9c9a8,
+        roughness: 0.92,
+        flatShading: true,
+      }),
+    );
+    const beaconMat = this.trackStructMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xf5d67a,
+        transparent: true,
+        opacity: 0.65,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      }),
+    );
+
+    // Courtyard plinth
+    const plinth = new THREE.Mesh(
+      this.trackStructGeo(new THREE.CylinderGeometry(0.42, 0.46, 0.05, 8)),
+      plinthMat,
+    );
+    plinth.position.y = 0.025;
+    plinth.receiveShadow = true;
+    root.add(plinth);
+
+    // Whitewashed adobe nave
+    const nave = new THREE.Mesh(
+      this.trackStructGeo(new THREE.BoxGeometry(0.5, 0.26, 0.32)),
+      adobeMat,
+    );
+    nave.position.set(-0.04, 0.18, 0);
+    nave.castShadow = true;
+    nave.receiveShadow = true;
+    root.add(nave);
+
+    // Terracotta pitched roof
+    const naveRoofGeo = this.trackStructGeo(new THREE.CylinderGeometry(0.22, 0.22, 0.54, 3));
+    naveRoofGeo.rotateZ(Math.PI / 2);
+    const naveRoof = new THREE.Mesh(naveRoofGeo, roofMat);
+    naveRoof.position.set(-0.04, 0.39, 0);
+    naveRoof.scale.set(1, 0.72, 1.0);
+    naveRoof.castShadow = true;
+    root.add(naveRoof);
+
+    // Bell steeple tower
+    const steeple = new THREE.Mesh(
+      this.trackStructGeo(new THREE.BoxGeometry(0.18, 0.48, 0.18)),
+      adobeMat,
+    );
+    steeple.position.set(0.2, 0.29, 0);
+    steeple.castShadow = true;
+    root.add(steeple);
+
+    const steepleRoofGeo = this.trackStructGeo(new THREE.ConeGeometry(0.145, 0.14, 4));
+    steepleRoofGeo.rotateY(Math.PI / 4);
+    const steepleRoof = new THREE.Mesh(steepleRoofGeo, roofMat);
+    steepleRoof.position.set(0.2, 0.6, 0);
+    steepleRoof.castShadow = true;
+    root.add(steepleRoof);
+
+    // Small golden cross atop steeple
+    const crossV = new THREE.Mesh(
+      this.trackStructGeo(new THREE.BoxGeometry(0.03, 0.18, 0.03)),
+      goldMat,
+    );
+    crossV.position.set(0.2, 0.74, 0);
+    const crossH = new THREE.Mesh(
+      this.trackStructGeo(new THREE.BoxGeometry(0.03, 0.03, 0.11)),
+      goldMat,
+    );
+    crossH.position.set(0.2, 0.76, 0);
+    root.add(crossV, crossH);
+
+    // Soft pulsing sanctuary beacon ring
+    const ringGeo = this.trackStructGeo(new THREE.RingGeometry(0.5, 0.64, 24));
+    ringGeo.rotateX(-Math.PI / 2);
+    const beacon = new THREE.Mesh(ringGeo, beaconMat);
+    beacon.position.y = 0.035;
+    root.add(beacon);
+
+    this.animatedMissions.push({ beacon, beaconMat, phase });
+    return root;
+  }
+
+  private updateBeacons(world: WorldQueryLike, fogEnabled: boolean, timeSeconds: number): void {
+    if (this.beaconMesh) {
+      for (let i = 0; i < this.beacons.length; i++) {
+        const b = this.beacons[i];
+        let show = b.kind === 'structure';
+        if (b.kind === 'settlement') {
+          const s = world.data.settlements[b.refIndex];
+          const suppressedByOutpost = this.outpostTileKeys.has(`${b.tileX},${b.tileY}`);
+          const allowedByDifficulty = Boolean(
+            s && (this.revealAllVillages || s.discovered || this.spottedVillageIds.has(s.id)),
+          );
+          show =
+            !suppressedByOutpost &&
+            allowedByDifficulty &&
+            Boolean(s && (s.discovered || (!fogEnabled && b.baseScale > 1.2)));
+        } else if (b.kind === 'mine') {
+          const m = world.data.goldMines[b.refIndex];
+          show = Boolean(m && (m.discovered || !fogEnabled));
+        } else if (b.kind === 'structure' && b.structureId) {
+          show = world.data.structures.some((st) => st.id === b.structureId);
+        }
+        if (show && fogEnabled && world.getFog(b.tileX, b.tileY) === FogLevel.UNCHARTED) {
+          show = false;
+        }
+
+        this.dummy.position.set(b.worldX, b.worldY, b.worldZ);
+        this.dummy.rotation.set(0, 0, 0);
+        if (show) {
+          const pulse = 1 + 0.22 * Math.sin(timeSeconds * 2.4 + b.phase);
+          const s = b.baseScale * pulse;
+          this.dummy.scale.set(s, 1, s);
+        } else {
+          this.dummy.scale.set(0, 0, 0);
+        }
+        this.dummy.updateMatrix();
+        this.beaconMesh.setMatrixAt(i, this.dummy.matrix);
+      }
+      this.beaconMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    for (let i = 0; i < this.specialAuras.length; i++) {
+      const aura = this.specialAuras[i];
+      const s = world.data.settlements[aura.refIndex];
+      const allowedByDifficulty = Boolean(
+        s && (this.revealAllVillages || s.discovered || this.spottedVillageIds.has(s.id)),
+      );
+      const visible =
+        allowedByDifficulty &&
+        Boolean(s && (s.discovered || !fogEnabled)) &&
+        (!fogEnabled || world.getFog(aura.tileX, aura.tileY) !== FogLevel.UNCHARTED);
+      aura.group.visible = visible;
+      if (!visible) continue;
+
+      const suppressedByOutpost = this.outpostTileKeys.has(`${aura.tileX},${aura.tileY}`);
+      const speed = aura.isLostCity ? 2.8 : 1.9;
+      const wave = 0.5 + 0.5 * Math.sin(timeSeconds * speed + aura.phase);
+      const shimmer = 0.5 + 0.5 * Math.sin(timeSeconds * (speed * 1.45) + aura.phase * 1.7);
+
+      aura.glowMat.uniforms.uOpacity.value = aura.isLostCity
+        ? 0.44 + 0.28 * wave
+        : 0.24 + 0.16 * wave;
+      aura.shaftMat.uniforms.uOpacity.value = aura.isLostCity
+        ? 0.18 + 0.14 * shimmer
+        : 0.09 + 0.07 * shimmer;
+
+      aura.ringMesh.visible = !suppressedByOutpost;
+      if (!suppressedByOutpost) {
+        const ringScale = aura.isLostCity
+          ? 0.94 + 0.26 * (1 - wave)
+          : 0.95 + 0.18 * (1 - wave);
+        aura.ringMesh.scale.set(ringScale, 1, ringScale);
+        aura.ringMat.opacity = aura.isLostCity
+          ? 0.42 + 0.36 * wave
+          : 0.26 + 0.24 * wave;
+      }
+    }
+  }
+
+  /** Lightweight per-frame animation for pulsing beacon rings, spotted village amber beacons, dynamic structures, and golden Lost City shimmer. */
+  update(world: WorldQueryLike | null, fogEnabled: boolean, timeSeconds: number): void {
+    this.lastTimeSeconds = timeSeconds;
+    if (world) {
+      this.lastWorld = world;
+      this.lastFogEnabled = fogEnabled;
+    }
+    if (this.lostMaterial) {
+      this.lostMaterial.emissiveIntensity = 0.42 + 0.28 * Math.sin(timeSeconds * 3.1);
+    }
+    if (world) {
+      this.updateBeacons(world, fogEnabled, timeSeconds);
+    }
+    this.updateSpotBeacons(world ?? this.lastWorld, timeSeconds);
+
+    for (let i = 0; i < this.animatedShips.length; i++) {
+      const ship = this.animatedShips[i];
+      ship.visualRoot.position.y = ship.baseY + Math.sin(timeSeconds * 2.1 + ship.phase) * 0.028;
+      ship.visualRoot.rotation.x = Math.sin(timeSeconds * 1.65 + ship.phase) * 0.04;
+      ship.visualRoot.rotation.z = Math.cos(timeSeconds * 1.9 + ship.phase) * 0.025;
+      ship.pennant.rotation.y = Math.sin(timeSeconds * 5.8 + ship.phase) * 0.22;
+    }
+
+    for (let i = 0; i < this.animatedMissions.length; i++) {
+      const m = this.animatedMissions[i];
+      const s = 1 + 0.22 * Math.sin(timeSeconds * 2.2 + m.phase);
+      m.beacon.scale.set(s, 1, s);
+      m.beaconMat.opacity = 0.42 + 0.28 * (0.5 + 0.5 * Math.sin(timeSeconds * 2.2 + m.phase));
+    }
+
+    for (let i = 0; i < this.animatedBanners.length; i++) {
+      const b = this.animatedBanners[i];
+      b.mesh.rotation.y = Math.sin(timeSeconds * 4.8 + b.phase) * 0.18;
+    }
+  }
+
+  private clearMeshes(): void {
+    for (let i = this.group.children.length - 1; i >= 0; i--) {
+      const child = this.group.children[i];
+      if (
+        child !== this.structureGroup &&
+        child !== this.specialAuraGroup &&
+        child !== this.spotBeaconGroup
+      ) {
+        this.group.remove(child);
+      }
+    }
+    while (this.specialAuraGroup.children.length > 0) {
+      this.specialAuraGroup.remove(this.specialAuraGroup.children[0]);
+    }
+    this.specialAuras = [];
+    this.clearSpotBeacons();
+    for (const g of this.geometries) {
+      g.dispose();
+    }
+    for (const m of this.materials) {
+      m.dispose();
+    }
+    this.geometries = [];
+    this.materials = [];
+    this.coniferTrunkMesh = null;
+    this.coniferCanopyMesh = null;
+    this.broadTrunkMesh = null;
+    this.broadCanopyMesh = null;
+    this.mountainMesh = null;
+    this.snowCapMesh = null;
+    this.settlementBaseMesh = null;
+    this.settlementMeshes.clear();
+    this.mineMesh = null;
+    this.beaconMesh = null;
+    this.lostMaterial = null;
+  }
+
+  dispose(): void {
+    this.clearMeshes();
+    this.clearStructures();
+  }
+}
