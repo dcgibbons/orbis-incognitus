@@ -662,10 +662,11 @@ export class DioramaRenderer {
     return this.cameraController.getZoomState();
   }
 
-  /** Rebuilds dynamic structure miniatures (ships, caches, forts, missions) without rebuilding static terrain. */
+  /** Rebuilds dynamic structure miniatures (ships, caches, forts, missions), field site markers, and fast-travel route lines without rebuilding static terrain. */
   refreshStructures(): void {
     if (!this.world) return;
     this.props.refreshStructures(this.world, this.fogEnabled);
+    this.props.refreshFieldSitesAndRoutes(this.world, this.fogEnabled);
   }
 
   /** Triggers a brief (~0.35s) subtle camera micro-shake and warm amber-crimson directional flash. */

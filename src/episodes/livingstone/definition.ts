@@ -1,5 +1,257 @@
-import { CultureId, type CultureDef, type GameDefinition } from '../../engine/types.ts';
+import {
+  CultureId,
+  type CultureDef,
+  type GameDefinition,
+  type InventoryItem,
+  type LocalVillageGood,
+} from '../../engine/types.ts';
 import { STANDARD_TERRAINS } from '../columbus/definition.ts';
+
+export const LIVINGSTONE_STARTER_ITEMS: InventoryItem[] = [
+  {
+    id: 'item-canoe',
+    name: 'Folding Canoe',
+    kind: 'vehicle',
+    weight: 8,
+    value: 120,
+    tags: ['canoe', 'vehicle'],
+  },
+  {
+    id: 'item-sextant',
+    name: 'Brass Sextant',
+    kind: 'gear',
+    weight: 1,
+    value: 90,
+    tags: ['navigation', 'gear'],
+  },
+  {
+    id: 'item-medicine',
+    name: 'Field Medicine Kit',
+    kind: 'gear',
+    weight: 2,
+    value: 65,
+    tags: ['medicine', 'gear'],
+  },
+  {
+    id: 'item-beads',
+    name: 'Glass Beads',
+    kind: 'gift',
+    weight: 2,
+    value: 35,
+    tags: ['ornament', 'gift'],
+  },
+  {
+    id: 'item-calico',
+    name: 'Bolt of Calico',
+    kind: 'gift',
+    weight: 3,
+    value: 50,
+    tags: ['cloth', 'gift'],
+  },
+];
+
+export const LIVINGSTONE_SHOP_CATALOG: InventoryItem[] = [
+  {
+    id: 'cat-canoe',
+    name: 'Folding Canoe',
+    kind: 'vehicle',
+    weight: 8,
+    value: 120,
+    tags: ['canoe', 'vehicle'],
+  },
+  {
+    id: 'cat-medicine',
+    name: 'Field Medicine Kit',
+    kind: 'gear',
+    weight: 2,
+    value: 65,
+    tags: ['medicine', 'gear'],
+  },
+  {
+    id: 'cat-beads',
+    name: 'Glass Beads',
+    kind: 'gift',
+    weight: 2,
+    value: 35,
+    tags: ['ornament', 'gift'],
+  },
+  {
+    id: 'cat-calico',
+    name: 'Bolt of Calico',
+    kind: 'gift',
+    weight: 3,
+    value: 50,
+    tags: ['cloth', 'gift'],
+  },
+  {
+    id: 'cat-tools',
+    name: 'Iron Tools',
+    kind: 'gift',
+    weight: 4,
+    value: 55,
+    tags: ['tools', 'gift'],
+  },
+  {
+    id: 'cat-salt',
+    name: 'Salt Packs',
+    kind: 'gift',
+    weight: 3,
+    value: 40,
+    tags: ['salt', 'gift'],
+  },
+  {
+    id: 'cat-press',
+    name: 'Botanical Press',
+    kind: 'clue_item',
+    weight: 3,
+    value: 70,
+    tags: ['specimen', 'gear'],
+  },
+];
+
+export const ROYAL_TOMB_RELIC: InventoryItem = {
+  id: 'relic-rift-scepter',
+  name: 'Golden Scepter of the Rift',
+  kind: 'relic',
+  weight: 3,
+  value: 2500,
+  tags: ['relic', 'royal_relic'],
+};
+
+export const FIELD_RELIC_POOL: InventoryItem[] = [
+  {
+    id: 'relic-soapstone-bird',
+    name: 'Carved Soapstone Bird',
+    kind: 'relic',
+    weight: 2,
+    value: 140,
+    tags: ['relic', 'ornament'],
+  },
+  {
+    id: 'relic-astrolabe-fragment',
+    name: 'Bronze Astrolabe Fragment',
+    kind: 'relic',
+    weight: 2,
+    value: 160,
+    tags: ['relic', 'tools'],
+  },
+  {
+    id: 'relic-orchid-folio',
+    name: 'Rare Orchid Folio',
+    kind: 'clue_item',
+    weight: 1,
+    value: 130,
+    tags: ['specimen', 'medicine'],
+  },
+  {
+    id: 'relic-copper-ingot',
+    name: 'Ancient Copper Ingot',
+    kind: 'relic',
+    weight: 4,
+    value: 150,
+    tags: ['relic', 'tools'],
+  },
+  {
+    id: 'relic-stargazer-tablet',
+    name: 'Stargazer Clay Tablet',
+    kind: 'relic',
+    weight: 2,
+    value: 185,
+    tags: ['relic', 'specimen'],
+  },
+  {
+    id: 'relic-obsidian-blade',
+    name: 'Obsidian Ceremonial Blade',
+    kind: 'relic',
+    weight: 2,
+    value: 170,
+    tags: ['relic', 'ornament'],
+  },
+  {
+    id: 'relic-caravan-journal',
+    name: 'Lost Caravan Journal',
+    kind: 'clue_item',
+    weight: 1,
+    value: 145,
+    tags: ['specimen', 'cloth'],
+  },
+  {
+    id: 'relic-jade-idol',
+    name: 'Jade River Idol',
+    kind: 'relic',
+    weight: 3,
+    value: 195,
+    tags: ['relic', 'ornament'],
+  },
+];
+
+export const VILLAGE_LOCAL_GOODS_CATALOG: LocalVillageGood[] = [
+  {
+    id: 'local-dugout-canoe',
+    item: {
+      id: 'item-dugout-canoe',
+      name: 'Carved Dugout Canoe',
+      kind: 'vehicle',
+      weight: 9,
+      value: 110,
+      tags: ['canoe', 'vehicle'],
+    },
+    costGold: 95,
+    sold: false,
+  },
+  {
+    id: 'local-herbal-remedy',
+    item: {
+      id: 'item-herbal-remedy',
+      name: 'Herbal Fever Remedy',
+      kind: 'gear',
+      weight: 1,
+      value: 60,
+      tags: ['medicine', 'gear'],
+    },
+    costGold: 45,
+    sold: false,
+  },
+  {
+    id: 'local-ivory-figurine',
+    item: {
+      id: 'item-ivory-figurine',
+      name: 'Ivory Trade Figurine',
+      kind: 'gift',
+      weight: 1,
+      value: 85,
+      tags: ['ornament', 'gift'],
+    },
+    costGold: 65,
+    sold: false,
+  },
+  {
+    id: 'local-highland-scroll',
+    item: {
+      id: 'item-highland-scroll',
+      name: 'Highland Map Scroll',
+      kind: 'clue_item',
+      weight: 1,
+      value: 95,
+      tags: ['specimen', 'clue_item'],
+    },
+    costGold: 70,
+    sold: false,
+  },
+  {
+    id: 'local-amber-amulet',
+    item: {
+      id: 'item-amber-amulet',
+      name: 'Amber River Amulet',
+      kind: 'gift',
+      weight: 1,
+      value: 75,
+      tags: ['ornament', 'gift'],
+    },
+    costGold: 55,
+    sold: false,
+  },
+];
 
 const LIVINGSTONE_CULTURES: Record<number, CultureDef> = {
   [CultureId.HUNTING_POOR]: {
@@ -10,6 +262,15 @@ const LIVINGSTONE_CULTURES: Record<number, CultureDef> = {
     popMultiplier: 1,
     colorHex: 0xa67c52,
     propStyle: 'hut',
+  },
+  [CultureId.HUNTING_RICH]: {
+    id: CultureId.HUNTING_RICH,
+    name: 'Highland Camp',
+    shortLabel: 'Camp',
+    scale: 4,
+    popMultiplier: 1,
+    colorHex: 0xb8844c,
+    propStyle: 'lodge',
   },
   [CultureId.FARMING]: {
     id: CultureId.FARMING,
@@ -28,6 +289,24 @@ const LIVINGSTONE_CULTURES: Record<number, CultureDef> = {
     popMultiplier: 1,
     colorHex: 0xc87d55,
     propStyle: 'pueblo',
+  },
+  [CultureId.AZTEC]: {
+    id: CultureId.AZTEC,
+    name: 'Walled Chiefdom',
+    shortLabel: 'Chiefdom',
+    scale: 18,
+    popMultiplier: 2,
+    colorHex: 0xb84c3e,
+    propStyle: 'pyramid',
+  },
+  [CultureId.INCA]: {
+    id: CultureId.INCA,
+    name: 'Highland Citadel',
+    shortLabel: 'Citadel',
+    scale: 22,
+    popMultiplier: 2,
+    colorHex: 0x4f788f,
+    propStyle: 'citadel',
   },
   [CultureId.INCA_CAPITAL]: {
     id: CultureId.INCA_CAPITAL,
@@ -56,7 +335,7 @@ export const LIVINGSTONE_DEF: GameDefinition = {
   startYear: 1890,
   endYear: 1895,
   homePortLatDeg: 25,
-  homePortCoords: { x: 220, y: 80 },
+  homePortCoords: { x: 200, y: 128 },
   startingInventory: {
     men: 1,
     bearers: 6,
@@ -64,8 +343,8 @@ export const LIVINGSTONE_DEF: GameDefinition = {
     goods: 40,
     gold: 500,
     ships: 0,
-    items: [],
-    equippedItemId: null,
+    items: LIVINGSTONE_STARTER_ITEMS.map((item) => ({ ...item, tags: [...item.tags] })),
+    equippedItemId: 'item-beads',
   },
   actionPolicy: {
     allowConquest: false,

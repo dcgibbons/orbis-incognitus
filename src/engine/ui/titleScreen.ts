@@ -1,7 +1,8 @@
-import { EPISODES } from '../../episodes/index.ts';
+import { EPISODES, type EpisodeId } from '../../episodes/index.ts';
 import type { DifficultyLevel } from '../types.ts';
 
 export interface TitleStartOptions {
+  episodeId: EpisodeId;
   worldMode: 'historical' | 'procedural';
   seed: string;
   difficulty: DifficultyLevel;
@@ -9,11 +10,11 @@ export interface TitleStartOptions {
 }
 
 export interface TitleScreenCallbacks {
-  hasPubSave(): boolean;
-  getPubSavedAt(): string | null;
+  hasPubSave(episodeId: EpisodeId): boolean;
+  getPubSavedAt(episodeId: EpisodeId): string | null;
   onStart(options: TitleStartOptions): Promise<void> | void;
-  onContinuePub(): Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
-  onImportSave(jsonText: string): Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onContinuePub(episodeId: EpisodeId): Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onImportSave(jsonText: string, episodeId: EpisodeId): Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 type ExperienceChoice = DifficultyLevel | 'observer';
@@ -184,6 +185,10 @@ export class TitleScreen {
   private readonly root: HTMLDivElement;
   private readonly callbacks: TitleScreenCallbacks;
 
+  private readonly subtitleEl: HTMLElement;
+  private readonly episodeButtons = new Map<EpisodeId, HTMLButtonElement>();
+  private readonly worldHistTitleEl: HTMLElement;
+  private readonly worldHistDescEl: HTMLElement;
   private readonly worldHistBtn: HTMLButtonElement;
   private readonly worldProcBtn: HTMLButtonElement;
   private readonly seedRowEl: HTMLElement;
@@ -200,6 +205,7 @@ export class TitleScreen {
   private readonly controlsDrawerEl: HTMLElement;
   private readonly bannerEl: HTMLElement;
 
+  private episodeId: EpisodeId = 'columbus';
   private worldMode: 'historical' | 'procedural' = 'historical';
   private experience: ExperienceChoice = 'journeyman';
   private openState = false;
@@ -229,12 +235,12 @@ export class TitleScreen {
     );
     const heading = createEl('h1', 'title-heading', 'Orbis Incognitus');
     heading.id = 'title-screen-heading';
-    const subtitle = createEl(
+    this.subtitleEl = createEl(
       'p',
       'title-subtitle',
       'Episode I: Columbus (1492–1540) · Exploration Engine',
     );
-    header.append(crest, eyebrow, heading, subtitle);
+    header.append(crest, eyebrow, heading, this.subtitleEl);
 
     const rule = createEl('div', 'hud-brass-rule');
 
@@ -245,9 +251,11 @@ export class TitleScreen {
     for (const ep of EPISODES) {
       const btn = createEl(
         'button',
-        ep.status === 'playable'
+        ep.id === this.episodeId
           ? 'title-episode-pill is-active'
-          : 'title-episode-pill is-upcoming',
+          : ep.status === 'playable'
+            ? 'title-episode-pill'
+            : 'title-episode-pill is-upcoming',
       );
       btn.type = 'button';
       btn.disabled = ep.status !== 'playable';
@@ -261,6 +269,16 @@ export class TitleScreen {
           ep.status === 'playable' ? ep.era : 'Coming Soon',
         ),
       );
+      if (ep.status === 'playable') {
+        btn.addEventListener('click', () => {
+          this.episodeId = ep.id;
+          this.seedInput.value =
+            ep.id === 'livingstone' ? 'INTERIOR-1890' : 'NEW-WORLD-1492';
+          this.bannerState = null;
+          this.syncControls();
+        });
+      }
+      this.episodeButtons.set(ep.id, btn);
       epStrip.appendChild(btn);
     }
     epSection.appendChild(epStrip);
@@ -272,10 +290,13 @@ export class TitleScreen {
     const worldGrid = createEl('div', 'title-choice-grid title-choice-grid--2');
     this.worldHistBtn = createEl('button', 'title-choice-btn is-active');
     this.worldHistBtn.type = 'button';
-    this.worldHistBtn.append(
-      createEl('span', 'title-choice-title', 'Western Sea (1492)'),
-      createEl('span', 'title-choice-desc', 'Curated 256×400 Atlantic & New World chart'),
+    this.worldHistTitleEl = createEl('span', 'title-choice-title', 'Western Sea (1492)');
+    this.worldHistDescEl = createEl(
+      'span',
+      'title-choice-desc',
+      'Curated 256×400 Atlantic & New World chart',
     );
+    this.worldHistBtn.append(this.worldHistTitleEl, this.worldHistDescEl);
     this.worldHistBtn.addEventListener('click', () => {
       this.worldMode = 'historical';
       this.syncControls();
@@ -450,6 +471,23 @@ export class TitleScreen {
   }
 
   private syncControls(): void {
+    const activeEp = EPISODES.find((e) => e.id === this.episodeId) ?? EPISODES[0];
+    this.subtitleEl.textContent = `${activeEp.definition.subtitle} · Exploration Engine`;
+    for (const ep of EPISODES) {
+      const btn = this.episodeButtons.get(ep.id);
+      if (btn) {
+        btn.classList.toggle('is-active', ep.id === this.episodeId);
+        btn.setAttribute('aria-pressed', String(ep.id === this.episodeId));
+      }
+    }
+    if (this.episodeId === 'livingstone') {
+      this.worldHistTitleEl.textContent = 'Great Interior (1890)';
+      this.worldHistDescEl.textContent = 'Single continent · 5 Ports & river depots';
+    } else {
+      this.worldHistTitleEl.textContent = 'Western Sea (1492)';
+      this.worldHistDescEl.textContent = 'Curated 256×400 Atlantic & New World chart';
+    }
+
     const isHist = this.worldMode === 'historical';
     this.worldHistBtn.classList.toggle('is-active', isHist);
     this.worldHistBtn.setAttribute('aria-pressed', String(isHist));
@@ -479,10 +517,10 @@ export class TitleScreen {
         ? 'Watch Observer Demo'
         : 'Begin Expedition';
 
-    const hasSave = this.callbacks.hasPubSave();
+    const hasSave = this.callbacks.hasPubSave(this.episodeId);
     this.continueBtn.hidden = !hasSave;
     this.continueBtn.disabled = this.busy || !hasSave;
-    const savedAt = hasSave ? formatSavedDate(this.callbacks.getPubSavedAt()) : '';
+    const savedAt = hasSave ? formatSavedDate(this.callbacks.getPubSavedAt(this.episodeId)) : '';
     this.continueSubEl.textContent = savedAt ? `(${savedAt})` : '';
     this.continueSubEl.hidden = !savedAt;
 
@@ -511,6 +549,7 @@ export class TitleScreen {
         this.experience === 'observer' ? 'journeyman' : this.experience;
       const seed = this.seedInput.value.trim() || 'NEW-WORLD-1492';
       await this.callbacks.onStart({
+        episodeId: this.episodeId,
         worldMode: this.worldMode,
         seed,
         difficulty,
@@ -532,7 +571,7 @@ export class TitleScreen {
     this.bannerState = null;
     this.syncControls();
     try {
-      const res = await this.callbacks.onContinuePub();
+      const res = await this.callbacks.onContinuePub(this.episodeId);
       if (!res.ok) {
         this.busy = false;
         this.bannerState = {
@@ -560,7 +599,7 @@ export class TitleScreen {
     this.syncControls();
     try {
       const text = await file.text();
-      const res = await this.callbacks.onImportSave(text);
+      const res = await this.callbacks.onImportSave(text, this.episodeId);
       if (!res.ok) {
         this.busy = false;
         this.bannerState = {

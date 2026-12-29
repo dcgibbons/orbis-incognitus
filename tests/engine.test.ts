@@ -382,10 +382,10 @@ describe('Procedural WorldGen', () => {
 });
 
 describe('Orbis Incognitus episodes & Columbus world loader', () => {
-  it('registers all 3 anthology episodes with Columbus playable', () => {
+  it('registers all 3 anthology episodes with Columbus and Livingstone playable', () => {
     expect(EPISODES.map((e) => e.id)).toEqual(['columbus', 'livingstone', 'before-the-ice']);
     expect(EPISODES[0].status).toBe('playable');
-    expect(EPISODES[1].status).toBe('coming_soon');
+    expect(EPISODES[1].status).toBe('playable');
     expect(EPISODES[2].status).toBe('coming_soon');
     for (const ep of EPISODES) {
       expect(ep.definition.title).toBe('Orbis Incognitus');
@@ -405,6 +405,37 @@ describe('Orbis Incognitus episodes & Columbus world loader', () => {
     expect(worldA.rivers.length).toBe(40);
     expect(worldA.terrain[100 * 256 + 238]).toBeLessThanOrEqual(TerrainId.SHALLOW_WATER);
     expect(worldB.terrain).toEqual(worldA.terrain);
+  });
+
+  it('shapes Western Sea (1492) as a clean-room Americas & Caribbean silhouette with open Atlantic', async () => {
+    const world = await loadColumbusWorld({ mode: 'charted' });
+    const countLand = (x0: number, x1: number, y0: number, y1: number): number => {
+      let n = 0;
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
+          if (world.terrain[y * world.width + x] > TerrainId.SHALLOW_WATER) n += 1;
+        }
+      }
+      return n;
+    };
+
+    // North America, Central America/Caribbean, and South America all have substantial landmass
+    expect(countLand(30, 175, 45, 130)).toBeGreaterThan(2500);
+    expect(countLand(90, 175, 135, 200)).toBeGreaterThan(500);
+    expect(countLand(115, 200, 210, 355)).toBeGreaterThan(2500);
+
+    // Eastern Atlantic corridor stays open ocean
+    expect(countLand(224, 255, 0, world.height - 1)).toBe(0);
+
+    // Geographically placed cultures
+    const incaCap = world.settlements.find((s) => s.cultureCode === CultureId.INCA_CAPITAL);
+    expect(incaCap).toBeDefined();
+    expect(incaCap!.y).toBeGreaterThanOrEqual(210);
+    expect(incaCap!.y).toBeLessThanOrEqual(310);
+
+    const aztecs = world.settlements.filter((s) => s.cultureCode === CultureId.AZTEC);
+    expect(aztecs.length).toBeGreaterThan(0);
+    expect(aztecs.every((s) => s.y >= 145 && s.y <= 200)).toBe(true);
   });
 });
 

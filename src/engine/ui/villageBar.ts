@@ -2,6 +2,8 @@ import type {
   BarterRequest,
   EncounterState,
   InventoryState,
+  LocalVillageGood,
+  PendingItemNegotiation,
   VillageInteriorState,
 } from '../types.ts';
 
@@ -14,6 +16,20 @@ export interface VillageBarCallbacks {
   onBuildMission(): void;
   onBuildFort(): void;
   onLeave(retreat: boolean): void;
+  onOfferHandItem?(): void;
+  onAskClue?(): void;
+  onExcavateRelic?(): void;
+  onAcceptNegotiation?(): void;
+  onDeclineNegotiation?(): void;
+  onToggleLocalGoods?(): void;
+  onBuyLocalGood?(goodId: string): void;
+  onRestAtVillage?(): void;
+}
+
+export interface VillageBarExtras {
+  canExcavateRelic?: boolean;
+  pendingNegotiation?: PendingItemNegotiation | null;
+  localGoods?: LocalVillageGood[];
 }
 
 const FOOD_PER_GOOD = 10;
@@ -68,6 +84,18 @@ export class VillageBar {
   private readonly barterConfirmBtn: HTMLButtonElement;
   private readonly barterCancelBtn: HTMLButtonElement;
 
+  // Episode II negotiation & local goods popover refs
+  private readonly negotiationEl: HTMLDivElement;
+  private readonly negotiationItemEl: HTMLElement;
+  private readonly negotiationQuoteEl: HTMLElement;
+  private readonly negotiationBreakdownEl: HTMLElement;
+  private readonly negotiationAcceptBtn: HTMLButtonElement;
+  private readonly negotiationDeclineBtn: HTMLButtonElement;
+
+  private readonly goodsEl: HTMLDivElement;
+  private readonly goodsListEl: HTMLElement;
+  private readonly goodsCloseBtn: HTMLButtonElement;
+
   // Info / chips refs
   private readonly emblemEl: HTMLElement;
   private readonly nameEl: HTMLElement;
@@ -89,13 +117,20 @@ export class VillageBar {
   private readonly combatBtn: HTMLButtonElement;
   private readonly missionBtn: HTMLButtonElement;
   private readonly fortBtn: HTMLButtonElement;
+  private readonly handItemBtn: HTMLButtonElement;
+  private readonly clueBtn: HTMLButtonElement;
+  private readonly localGoodsBtn: HTMLButtonElement;
+  private readonly restVillageBtn: HTMLButtonElement;
+  private readonly excavateBtn: HTMLButtonElement;
   private readonly leaveBtn: HTMLButtonElement;
 
   private openState = false;
   private barterOpen = false;
+  private goodsOpen = false;
   private currentEncounter: EncounterState | null = null;
   private currentInterior: VillageInteriorState | null = null;
   private currentInv: InventoryState | null = null;
+  private currentExtras: VillageBarExtras | undefined = undefined;
   private draftFoodDelta = 0;
   private draftGoldDelta = 0;
 
@@ -209,6 +244,59 @@ export class VillageBar {
 
     this.barterEl.append(barterHead, barterControls, barterFoot);
 
+    // --- Inline Episode II Chief Negotiation popover ---
+    this.negotiationEl = createEl('div', 'village-bar-negotiation');
+    this.negotiationEl.hidden = true;
+    this.negotiationEl.setAttribute('role', 'region');
+    this.negotiationEl.setAttribute('aria-label', 'Chief negotiation offer');
+
+    const negHead = createEl('div', 'village-bar-negotiation-head');
+    negHead.appendChild(createEl('span', 'hud-micro-label', "Chief's Offer"));
+    this.negotiationItemEl = createEl('span', 'village-bar-chip hud-mono', '');
+    negHead.appendChild(this.negotiationItemEl);
+
+    this.negotiationQuoteEl = createEl('p', 'village-bar-negotiation-quote', '');
+    this.negotiationBreakdownEl = createEl('div', 'village-bar-negotiation-breakdown');
+
+    const negActions = createEl('div', 'village-bar-negotiation-actions');
+    this.negotiationDeclineBtn = createEl('button', 'hud-btn', 'Decline');
+    this.negotiationDeclineBtn.type = 'button';
+    this.negotiationDeclineBtn.addEventListener('click', () => this.callbacks.onDeclineNegotiation?.());
+    this.negotiationAcceptBtn = createEl('button', 'hud-btn hud-btn--accent', 'Accept Offer');
+    this.negotiationAcceptBtn.type = 'button';
+    this.negotiationAcceptBtn.addEventListener('click', () => this.callbacks.onAcceptNegotiation?.());
+    negActions.append(this.negotiationDeclineBtn, this.negotiationAcceptBtn);
+
+    this.negotiationEl.append(
+      negHead,
+      this.negotiationQuoteEl,
+      this.negotiationBreakdownEl,
+      negActions,
+    );
+
+    // --- Inline Episode II Local Goods popover ---
+    this.goodsEl = createEl('div', 'village-bar-goods');
+    this.goodsEl.hidden = true;
+    this.goodsEl.setAttribute('role', 'region');
+    this.goodsEl.setAttribute('aria-label', 'Local village goods');
+
+    const goodsHead = createEl('div', 'village-bar-goods-head');
+    goodsHead.appendChild(createEl('span', 'hud-micro-label', 'Local Village Goods'));
+    this.goodsCloseBtn = createEl('button', 'hud-btn hud-btn-icon', '×');
+    this.goodsCloseBtn.type = 'button';
+    this.goodsCloseBtn.title = 'Close local goods';
+    this.goodsCloseBtn.setAttribute('aria-label', 'Close local goods');
+    this.goodsCloseBtn.addEventListener('click', () => {
+      this.goodsOpen = false;
+      this.goodsEl.hidden = true;
+      this.localGoodsBtn.classList.remove('is-active');
+      this.localGoodsBtn.setAttribute('aria-expanded', 'false');
+    });
+    goodsHead.appendChild(this.goodsCloseBtn);
+
+    this.goodsListEl = createEl('div', 'village-bar-goods-list');
+    this.goodsEl.append(goodsHead, this.goodsListEl);
+
     // --- Header row: Settlement name + culture + live chips ---
     const infoRow = createEl('div', 'village-bar-info');
     const titleWrap = createEl('div', 'village-bar-title-wrap');
@@ -291,6 +379,41 @@ export class VillageBar {
     this.fortBtn.title = 'Build a 5-man Fort';
     this.fortBtn.addEventListener('click', () => this.callbacks.onBuildFort());
 
+    this.handItemBtn = createEl('button', 'hud-btn hud-btn--accent', 'Offer Hand Item');
+    this.handItemBtn.type = 'button';
+    this.handItemBtn.hidden = true;
+    this.handItemBtn.title = 'Offer the item currently held in your hand';
+    this.handItemBtn.addEventListener('click', () => this.callbacks.onOfferHandItem?.());
+
+    this.clueBtn = createEl('button', 'hud-btn', 'Ask for Clue');
+    this.clueBtn.type = 'button';
+    this.clueBtn.hidden = true;
+    this.clueBtn.title = 'Speak with elders for rumors about the Hidden Royal Tomb';
+    this.clueBtn.addEventListener('click', () => this.callbacks.onAskClue?.());
+
+    this.localGoodsBtn = createEl('button', 'hud-btn', 'Local Goods');
+    this.localGoodsBtn.type = 'button';
+    this.localGoodsBtn.hidden = true;
+    this.localGoodsBtn.title = 'Browse trade goods offered by this village';
+    this.localGoodsBtn.setAttribute('aria-expanded', 'false');
+    this.localGoodsBtn.addEventListener('click', () => {
+      this.goodsOpen = !this.goodsOpen;
+      this.callbacks.onToggleLocalGoods?.();
+      this.renderLocalGoods();
+    });
+
+    this.restVillageBtn = createEl('button', 'hud-btn', 'Rest (1 wk)');
+    this.restVillageBtn.type = 'button';
+    this.restVillageBtn.hidden = true;
+    this.restVillageBtn.title = 'Rest at the village for one week to recover strength';
+    this.restVillageBtn.addEventListener('click', () => this.callbacks.onRestAtVillage?.());
+
+    this.excavateBtn = createEl('button', 'hud-btn hud-btn--accent', 'Excavate Royal Relic');
+    this.excavateBtn.type = 'button';
+    this.excavateBtn.hidden = true;
+    this.excavateBtn.title = 'Recover the Golden Scepter of the Rift';
+    this.excavateBtn.addEventListener('click', () => this.callbacks.onExcavateRelic?.());
+
     this.leaveBtn = createEl('button', 'hud-btn village-bar-leave', 'Leave');
     this.leaveBtn.type = 'button';
     this.leaveBtn.addEventListener('click', () => {
@@ -304,10 +427,22 @@ export class VillageBar {
       this.combatBtn,
       this.missionBtn,
       this.fortBtn,
+      this.handItemBtn,
+      this.clueBtn,
+      this.localGoodsBtn,
+      this.restVillageBtn,
+      this.excavateBtn,
       this.leaveBtn,
     );
 
-    this.root.append(this.barterEl, infoRow, this.logLineEl, actionsRow);
+    this.root.append(
+      this.barterEl,
+      this.negotiationEl,
+      this.goodsEl,
+      infoRow,
+      this.logLineEl,
+      actionsRow,
+    );
     host.appendChild(this.root);
   }
 
@@ -315,24 +450,30 @@ export class VillageBar {
     state: EncounterState,
     interior: VillageInteriorState,
     inv: InventoryState,
+    extras?: VillageBarExtras,
   ): void {
     this.openState = true;
     this.barterOpen = false;
+    this.goodsOpen = false;
     this.draftFoodDelta = 0;
     this.draftGoldDelta = 0;
     this.barterEl.hidden = true;
+    this.goodsEl.hidden = true;
+    this.negotiationEl.hidden = true;
     this.root.hidden = false;
-    this.update(state, interior, inv);
+    this.update(state, interior, inv, extras);
   }
 
   public update(
     state: EncounterState,
     interior: VillageInteriorState,
     inv: InventoryState,
+    extras?: VillageBarExtras,
   ): void {
     this.currentEncounter = state;
     this.currentInterior = interior;
     this.currentInv = inv;
+    this.currentExtras = extras;
 
     const inCombat = interior.inCombat;
     const eliminated = state.eliminated;
@@ -416,10 +557,45 @@ export class VillageBar {
     this.fortBtn.disabled = eliminated || inCombat || state.hasFort || inv.men < 5;
     this.fortBtn.textContent = state.hasFort ? 'Fort Built' : 'Fort';
 
+    // Non-conquest Episode II mode swaps bulk gifts/trade/attack/outposts
+    // for item-in-hand barter, negotiation, local goods, clues, and resting.
+    const peacefulMode = !state.allowConquest;
+    this.giftsBtn.hidden = peacefulMode;
+    this.tradeBtn.hidden = peacefulMode;
+    this.combatBtn.hidden = peacefulMode;
+    this.missionBtn.hidden = peacefulMode;
+    this.fortBtn.hidden = peacefulMode;
+
+    const equippedItem = inv.items.find((i) => i.id === inv.equippedItemId) ?? null;
+    this.handItemBtn.hidden = !peacefulMode;
+    this.handItemBtn.disabled = eliminated || inCombat || !equippedItem;
+    this.handItemBtn.textContent = equippedItem
+      ? `Offer ${equippedItem.name}`
+      : 'Offer Hand Item (Empty)';
+
+    this.clueBtn.hidden = !peacefulMode;
+    this.clueBtn.disabled = eliminated || inCombat;
+
+    this.localGoodsBtn.hidden = !peacefulMode;
+    this.localGoodsBtn.disabled = eliminated || inCombat;
+    this.localGoodsBtn.classList.toggle('is-active', peacefulMode && this.goodsOpen);
+    this.localGoodsBtn.setAttribute('aria-expanded', String(peacefulMode && this.goodsOpen));
+
+    this.restVillageBtn.hidden = !peacefulMode;
+    this.restVillageBtn.disabled = eliminated || inCombat;
+
+    this.excavateBtn.hidden = !(peacefulMode && Boolean(extras?.canExcavateRelic));
+
+    this.renderNegotiation(peacefulMode ? extras?.pendingNegotiation ?? null : null);
+    if (!peacefulMode || eliminated || inCombat) {
+      this.goodsOpen = false;
+    }
+    this.renderLocalGoods();
+
     this.leaveBtn.textContent = inCombat ? 'Retreat' : 'Leave';
     this.leaveBtn.classList.toggle('hud-btn--warn', inCombat);
 
-    if (this.barterOpen && !canTrade) {
+    if (this.barterOpen && (!canTrade || peacefulMode)) {
       this.closeBarter();
     } else if (this.barterOpen) {
       this.syncBarterBounds();
@@ -430,7 +606,10 @@ export class VillageBar {
   public close(): void {
     this.openState = false;
     this.barterOpen = false;
+    this.goodsOpen = false;
     this.barterEl.hidden = true;
+    this.negotiationEl.hidden = true;
+    this.goodsEl.hidden = true;
     this.root.hidden = true;
   }
 
@@ -584,5 +763,103 @@ export class VillageBar {
     this.draftFoodDelta = 0;
     this.draftGoldDelta = 0;
     this.closeBarter();
+  }
+
+  private renderNegotiation(neg: PendingItemNegotiation | null): void {
+    if (!neg) {
+      this.negotiationEl.hidden = true;
+      return;
+    }
+
+    this.negotiationItemEl.textContent = neg.itemName;
+    this.negotiationQuoteEl.textContent = `“${neg.chiefQuote}”`;
+
+    const chips: HTMLElement[] = [];
+    if (neg.goldOffer > 0) {
+      chips.push(createEl('span', 'village-bar-chip hud-mono', `+${neg.goldOffer}g`));
+    }
+    if (neg.foodOffer > 0) {
+      chips.push(
+        createEl('span', 'village-bar-chip hud-mono', `+${neg.foodOffer} wks Food`),
+      );
+    }
+    if (neg.willUnlockClue) {
+      chips.push(
+        createEl('span', 'village-bar-chip village-bar-chip--chief', 'Clue Unlocked'),
+      );
+    }
+    if (neg.bonusItem) {
+      chips.push(
+        createEl('span', 'village-bar-chip village-bar-chip--status', `+ ${neg.bonusItem.name}`),
+      );
+    }
+    if (chips.length === 0) {
+      chips.push(createEl('span', 'village-bar-chip hud-mono', 'Goodwill exchange'));
+    }
+
+    this.negotiationBreakdownEl.replaceChildren(...chips);
+    this.negotiationEl.hidden = false;
+  }
+
+  private renderLocalGoods(): void {
+    const enc = this.currentEncounter;
+    const inv = this.currentInv;
+    const interior = this.currentInterior;
+    const goods = this.currentExtras?.localGoods ?? [];
+
+    if (!this.goodsOpen || !enc || enc.allowConquest) {
+      this.goodsEl.hidden = true;
+      this.localGoodsBtn.classList.remove('is-active');
+      this.localGoodsBtn.setAttribute('aria-expanded', 'false');
+      return;
+    }
+
+    this.localGoodsBtn.classList.add('is-active');
+    this.localGoodsBtn.setAttribute('aria-expanded', 'true');
+
+    const frag = document.createDocumentFragment();
+    if (goods.length === 0) {
+      frag.appendChild(
+        createEl('div', 'village-bar-goods-empty', 'No local trade goods available here.'),
+      );
+    } else {
+      for (const good of goods) {
+        const row = createEl('div', 'village-bar-goods-row');
+        if (good.sold) row.classList.add('is-sold');
+
+        const info = createEl('div', 'village-bar-goods-info');
+        info.appendChild(createEl('span', 'village-bar-goods-name', good.item.name));
+        if (good.item.tags.length > 0) {
+          info.appendChild(
+            createEl('span', 'village-bar-goods-tags hud-mono', good.item.tags.join(', ')),
+          );
+        }
+
+        const right = createEl('div', 'village-bar-goods-actions');
+        right.appendChild(
+          createEl('span', 'village-bar-chip hud-mono', `${good.costGold}g`),
+        );
+
+        const buyBtn = createEl('button', 'hud-btn hud-btn--accent', good.sold ? 'Sold' : 'Buy');
+        buyBtn.type = 'button';
+        const cannotBuy =
+          good.sold ||
+          !inv ||
+          Boolean(enc.eliminated) ||
+          Boolean(interior?.inCombat) ||
+          inv.gold < good.costGold;
+        buyBtn.disabled = cannotBuy;
+        buyBtn.addEventListener('click', () => {
+          this.callbacks.onBuyLocalGood?.(good.id);
+        });
+
+        right.appendChild(buyBtn);
+        row.append(info, right);
+        frag.appendChild(row);
+      }
+    }
+
+    this.goodsListEl.replaceChildren(frag);
+    this.goodsEl.hidden = false;
   }
 }

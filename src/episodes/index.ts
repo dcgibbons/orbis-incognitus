@@ -33,7 +33,7 @@ export const EPISODES: readonly EpisodeInfo[] = [
     era: '1890–1895',
     tagline:
       'Trek deep into the Great Interior with guides, diaries, and relic clues in search of hidden capitals.',
-    status: 'coming_soon',
+    status: 'playable',
     definition: LIVINGSTONE_DEF,
   },
   {

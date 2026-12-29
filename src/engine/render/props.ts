@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CultureId, FogLevel, TerrainId } from '../types.ts';
-import type { GameDefinition, PropStyle, WorldQueryLike } from '../types.ts';
+import type { FieldSite, GameDefinition, PropStyle, Structure, WorldQueryLike } from '../types.ts';
 import { getTileSurfaceY } from './chunkMesh.ts';
 import {
   PALETTE,
@@ -119,6 +119,42 @@ interface AnimatedMission {
 interface AnimatedBanner {
   mesh: THREE.Mesh;
   phase: number;
+}
+
+interface AnimatedFieldSite {
+  id: string;
+  tileX: number;
+  tileY: number;
+  group: THREE.Group;
+  marker: THREE.Group;
+  beaconMat: THREE.MeshStandardMaterial;
+  ringMesh: THREE.Mesh;
+  ringMat: THREE.MeshBasicMaterial;
+  baseY: number;
+  phase: number;
+  isEmerald: boolean;
+}
+
+interface RouteArcEntry {
+  fromTx: number;
+  fromTy: number;
+  toTx: number;
+  toTy: number;
+  line: THREE.Line;
+  mat: THREE.LineDashedMaterial;
+  baseOpacity: number;
+}
+
+function isFastTravelHub(s: Structure): boolean {
+  return Boolean(s.allowsFastTravel || s.kind === 'PORT' || s.kind === 'TICKET_OFFICE');
+}
+
+function hubDistance(world: WorldQueryLike, a: Structure, b: Structure): number {
+  let dx = Math.abs(b.x - a.x);
+  if (world.data.wrapX && dx > world.width * 0.5) {
+    dx = world.width - dx;
+  }
+  return Math.hypot(dx, b.y - a.y);
 }
 
 const MISSION_PROTECT_RADIUS = 8;
@@ -370,6 +406,8 @@ function createBeaconShaftMaterial(colorHex: number, baseOpacity: number): THREE
 export class WorldProps {
   readonly group = new THREE.Group();
   readonly structureGroup = new THREE.Group();
+  readonly fieldSiteGroup = new THREE.Group();
+  readonly routeLineGroup = new THREE.Group();
   private readonly specialAuraGroup = new THREE.Group();
   private readonly spotBeaconGroup = new THREE.Group();
 
@@ -414,6 +452,13 @@ export class WorldProps {
   private spotBeaconGeos: THREE.BufferGeometry[] = [];
   private spotBeaconMats: THREE.Material[] = [];
 
+  private fieldSiteGeos: THREE.BufferGeometry[] = [];
+  private fieldSiteMats: THREE.Material[] = [];
+  private animatedFieldSites: AnimatedFieldSite[] = [];
+  private routeGeos: THREE.BufferGeometry[] = [];
+  private routeMats: THREE.Material[] = [];
+  private routeArcs: RouteArcEntry[] = [];
+
   private dummy = new THREE.Object3D();
   private tempColor = new THREE.Color();
 
@@ -422,7 +467,15 @@ export class WorldProps {
     this.structureGroup.name = 'DynamicStructures';
     this.specialAuraGroup.name = 'SpecialSettlementAuras';
     this.spotBeaconGroup.name = 'SpottedVillageBeacons';
-    this.group.add(this.structureGroup, this.specialAuraGroup, this.spotBeaconGroup);
+    this.fieldSiteGroup.name = 'FieldSiteMarkers';
+    this.routeLineGroup.name = 'FastTravelRouteLines';
+    this.group.add(
+      this.structureGroup,
+      this.specialAuraGroup,
+      this.spotBeaconGroup,
+      this.fieldSiteGroup,
+      this.routeLineGroup,
+    );
   }
 
   setWorld(world: WorldQueryLike, gameDef: GameDefinition, fogEnabled: boolean, month: number): void {
@@ -1117,6 +1170,7 @@ export class WorldProps {
     }
 
     this.refreshStructures(world, fogEnabled);
+    this.refreshFieldSitesAndRoutes(world, fogEnabled);
   }
 
   private buildSpecialAura(
@@ -1625,6 +1679,365 @@ export class WorldProps {
     return root;
   }
 
+  private clearFieldSitesAndRoutes(): void {
+    while (this.fieldSiteGroup.children.length > 0) {
+      this.fieldSiteGroup.remove(this.fieldSiteGroup.children[0]);
+    }
+    for (const g of this.fieldSiteGeos) g.dispose();
+    for (const m of this.fieldSiteMats) m.dispose();
+    this.fieldSiteGeos = [];
+    this.fieldSiteMats = [];
+    this.animatedFieldSites = [];
+
+    while (this.routeLineGroup.children.length > 0) {
+      this.routeLineGroup.remove(this.routeLineGroup.children[0]);
+    }
+    for (const g of this.routeGeos) g.dispose();
+    for (const m of this.routeMats) m.dispose();
+    this.routeGeos = [];
+    this.routeMats = [];
+    this.routeArcs = [];
+  }
+
+  /**
+   * Rebuilds uncollected FieldSite relic/cache markers and dashed golden/teal
+   * elevated fast-travel arcs connecting PORT/TICKET_OFFICE hubs.
+   */
+  refreshFieldSitesAndRoutes(world: WorldQueryLike, fogEnabled: boolean): void {
+    this.clearFieldSitesAndRoutes();
+    this.buildFieldSites(world);
+    this.buildFastTravelRoutes(world);
+    this.updateFieldSites(world, fogEnabled, this.lastTimeSeconds);
+    this.updateRoutes(world, fogEnabled);
+  }
+
+  private buildFieldSites(world: WorldQueryLike): void {
+    const sites: FieldSite[] | undefined = world.data.fieldSites;
+    if (!sites || sites.length === 0) return;
+
+    const { width, height } = world;
+    const plinthGeo = new THREE.CylinderGeometry(0.24, 0.28, 0.06, 6);
+    const ringGeo = new THREE.RingGeometry(0.32, 0.42, 20);
+    ringGeo.rotateX(-Math.PI / 2);
+    const obeliskGeo = new THREE.OctahedronGeometry(0.14, 0);
+    obeliskGeo.scale(0.75, 1.85, 0.75);
+    const crateGeo = new THREE.BoxGeometry(0.24, 0.18, 0.2);
+    const gemGeo = new THREE.OctahedronGeometry(0.1, 0);
+    this.fieldSiteGeos.push(plinthGeo, ringGeo, obeliskGeo, crateGeo, gemGeo);
+
+    const plinthMat = new THREE.MeshStandardMaterial({
+      color: 0x8f7752,
+      roughness: 0.75,
+      metalness: 0.25,
+      flatShading: true,
+    });
+    const crateMat = new THREE.MeshStandardMaterial({
+      color: 0x9c6e3b,
+      roughness: 0.8,
+      metalness: 0.15,
+      flatShading: true,
+    });
+    this.fieldSiteMats.push(plinthMat, crateMat);
+
+    for (let i = 0; i < sites.length; i++) {
+      const site = sites[i];
+      if (site.collected) continue;
+
+      const tx = Math.max(0, Math.min(width - 1, Math.floor(site.x)));
+      const ty = Math.max(0, Math.min(height - 1, Math.floor(site.y)));
+      const surfY = getTileSurfaceY(world.getTerrain(tx, ty), world.getElevation(tx, ty), tx, ty, false);
+      const isEmerald = site.kind === 'botanical_site' || site.kind === 'ancient_cairn';
+      const primaryColor = isEmerald ? 0x45d9a8 : 0xeab94b;
+      const emissiveColor = isEmerald ? 0x127858 : 0x8f5f0c;
+
+      const group = new THREE.Group();
+      group.name = `FieldSite_${site.id}`;
+      group.position.set(site.x, Math.max(0.02, surfY + 0.02), site.y);
+
+      const plinth = new THREE.Mesh(plinthGeo, plinthMat);
+      plinth.position.y = 0.03;
+      plinth.receiveShadow = true;
+      group.add(plinth);
+
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: primaryColor,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+      });
+      const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+      ringMesh.position.y = 0.02;
+      group.add(ringMesh);
+
+      const marker = new THREE.Group();
+      const beaconMat = new THREE.MeshStandardMaterial({
+        color: primaryColor,
+        emissive: emissiveColor,
+        emissiveIntensity: 0.72,
+        roughness: 0.22,
+        metalness: 0.78,
+        flatShading: true,
+      });
+      this.fieldSiteMats.push(ringMat, beaconMat);
+
+      if (isEmerald) {
+        const obelisk = new THREE.Mesh(obeliskGeo, beaconMat);
+        obelisk.position.y = 0.34;
+        obelisk.castShadow = true;
+        marker.add(obelisk);
+      } else {
+        const crate = new THREE.Mesh(crateGeo, crateMat);
+        crate.position.y = 0.15;
+        crate.castShadow = true;
+        const gem = new THREE.Mesh(gemGeo, beaconMat);
+        gem.position.y = 0.38;
+        gem.castShadow = true;
+        marker.add(crate, gem);
+      }
+
+      group.add(marker);
+      this.fieldSiteGroup.add(group);
+
+      this.animatedFieldSites.push({
+        id: site.id,
+        tileX: tx,
+        tileY: ty,
+        group,
+        marker,
+        beaconMat,
+        ringMesh,
+        ringMat,
+        baseY: 0,
+        phase: coordJitter(tx, ty, 419 + i * 13) * Math.PI * 2,
+        isEmerald,
+      });
+    }
+  }
+
+  private buildFastTravelRoutes(world: WorldQueryLike): void {
+    const hubs = world.data.structures.filter(isFastTravelHub);
+    if (hubs.length < 2) return;
+
+    const edgeKeys = new Set<string>();
+    const edges: Array<[number, number]> = [];
+    const addEdge = (a: number, b: number) => {
+      if (a === b) return;
+      const lo = a < b ? a : b;
+      const hi = a < b ? b : a;
+      const key = `${lo}:${hi}`;
+      if (edgeKeys.has(key)) return;
+      edgeKeys.add(key);
+      edges.push([lo, hi]);
+    };
+
+    // 1. Connect each hub to its 2 nearest hubs (plus local steamer chain between PORTs)
+    const portIndices: number[] = [];
+    for (let i = 0; i < hubs.length; i++) {
+      if (hubs[i].kind === 'PORT') portIndices.push(i);
+      const neighbors = hubs
+        .map((other, j) => ({ j, dist: hubDistance(world, hubs[i], other) }))
+        .filter((e) => e.j !== i)
+        .sort((x, y) => x.dist - y.dist);
+      const k = Math.min(2, neighbors.length);
+      for (let n = 0; n < k; n++) {
+        addEdge(i, neighbors[n].j);
+      }
+    }
+
+    if (portIndices.length >= 2) {
+      for (const pi of portIndices) {
+        const portNeighbors = portIndices
+          .filter((pj) => pj !== pi)
+          .map((pj) => ({ j: pj, dist: hubDistance(world, hubs[pi], hubs[pj]) }))
+          .sort((x, y) => x.dist - y.dist);
+        const k = Math.min(2, portNeighbors.length);
+        for (let n = 0; n < k; n++) {
+          addEdge(pi, portNeighbors[n].j);
+        }
+      }
+    }
+
+    // 2. Ensure the entire hub graph is connected via shortest bridge edges
+    const parent = hubs.map((_, i) => i);
+    const find = (x: number): number => {
+      while (parent[x] !== x) {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+      }
+      return x;
+    };
+    const union = (a: number, b: number) => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent[rb] = ra;
+    };
+    for (const [a, b] of edges) union(a, b);
+
+    const allPairs: Array<{ a: number; b: number; dist: number }> = [];
+    for (let i = 0; i < hubs.length; i++) {
+      for (let j = i + 1; j < hubs.length; j++) {
+        allPairs.push({ a: i, b: j, dist: hubDistance(world, hubs[i], hubs[j]) });
+      }
+    }
+    allPairs.sort((x, y) => x.dist - y.dist);
+    for (const p of allPairs) {
+      if (find(p.a) !== find(p.b)) {
+        addEdge(p.a, p.b);
+        union(p.a, p.b);
+      }
+    }
+
+    const { width, height } = world;
+    const anchorGeo = new THREE.SphereGeometry(0.14, 7, 6);
+    this.routeGeos.push(anchorGeo);
+    const steamerAnchorMat = new THREE.MeshBasicMaterial({ color: 0x4ed9cc });
+    const stationAnchorMat = new THREE.MeshBasicMaterial({ color: 0xf0c95e });
+    this.routeMats.push(steamerAnchorMat, stationAnchorMat);
+
+    for (const [ia, ib] of edges) {
+      const ha = hubs[ia];
+      const hb = hubs[ib];
+      if (world.data.wrapX && Math.abs(hb.x - ha.x) > width * 0.5) {
+        continue;
+      }
+
+      const ax = Math.max(0, Math.min(width - 1, Math.floor(ha.x)));
+      const ay = Math.max(0, Math.min(height - 1, Math.floor(ha.y)));
+      const bx = Math.max(0, Math.min(width - 1, Math.floor(hb.x)));
+      const by = Math.max(0, Math.min(height - 1, Math.floor(hb.y)));
+
+      const surfA = Math.max(0.05, getTileSurfaceY(world.getTerrain(ax, ay), world.getElevation(ax, ay), ax, ay, false));
+      const surfB = Math.max(0.05, getTileSurfaceY(world.getTerrain(bx, by), world.getElevation(bx, by), bx, by, false));
+
+      const mx = Math.max(0, Math.min(width - 1, Math.floor((ha.x + hb.x) * 0.5)));
+      const my = Math.max(0, Math.min(height - 1, Math.floor((ha.y + hb.y) * 0.5)));
+      const surfMid = Math.max(0.05, getTileSurfaceY(world.getTerrain(mx, my), world.getElevation(mx, my), mx, my, false));
+
+      const dist = hubDistance(world, ha, hb);
+      const apexBoost = Math.min(7.5, Math.max(1.3, dist * 0.14));
+      const startPt = new THREE.Vector3(ha.x, surfA + 0.34, ha.y);
+      const endPt = new THREE.Vector3(hb.x, surfB + 0.34, hb.y);
+      const ctrlPt = new THREE.Vector3(
+        (ha.x + hb.x) * 0.5,
+        Math.max(surfA, surfB, surfMid) + apexBoost,
+        (ha.y + hb.y) * 0.5,
+      );
+
+      const curve = new THREE.QuadraticBezierCurve3(startPt, ctrlPt, endPt);
+      const points = curve.getPoints(28);
+      const lineGeo = new THREE.BufferGeometry().setFromPoints(points);
+      this.routeGeos.push(lineGeo);
+
+      const isSteamer = ha.kind === 'PORT' && hb.kind === 'PORT';
+      const baseOpacity = isSteamer ? 0.85 : 0.82;
+      const lineMat = new THREE.LineDashedMaterial({
+        color: isSteamer ? 0x4ed9cc : 0xf0c95e,
+        dashSize: isSteamer ? 1.1 : 0.85,
+        gapSize: isSteamer ? 0.65 : 0.55,
+        transparent: true,
+        opacity: baseOpacity,
+        depthWrite: false,
+      });
+      this.routeMats.push(lineMat);
+
+      const line = new THREE.Line(lineGeo, lineMat);
+      line.computeLineDistances();
+      this.routeLineGroup.add(line);
+
+      const dotMat = isSteamer ? steamerAnchorMat : stationAnchorMat;
+      const dotA = new THREE.Mesh(anchorGeo, dotMat);
+      dotA.position.copy(startPt);
+      const dotB = new THREE.Mesh(anchorGeo, dotMat);
+      dotB.position.copy(endPt);
+      line.add(dotA, dotB);
+
+      this.routeArcs.push({
+        fromTx: ax,
+        fromTy: ay,
+        toTx: bx,
+        toTy: by,
+        line,
+        mat: lineMat,
+        baseOpacity,
+      });
+    }
+  }
+
+  private updateFieldSites(world: WorldQueryLike | null, fogEnabled: boolean, timeSeconds: number): void {
+    if (this.animatedFieldSites.length === 0) return;
+    const siteList = world?.data.fieldSites;
+    for (let i = 0; i < this.animatedFieldSites.length; i++) {
+      const entry = this.animatedFieldSites[i];
+      if (!world) {
+        entry.group.visible = false;
+        continue;
+      }
+      const dataSite = siteList?.find((s) => s.id === entry.id);
+      if (dataSite?.collected) {
+        entry.group.visible = false;
+        continue;
+      }
+      const fog = fogEnabled ? world.getFog(entry.tileX, entry.tileY) : FogLevel.VISIBLE;
+      if (fog === FogLevel.UNCHARTED) {
+        entry.group.visible = false;
+        continue;
+      }
+      entry.group.visible = true;
+      const isRumored = fog === FogLevel.RUMORED;
+      const wave = 0.5 + 0.5 * Math.sin(timeSeconds * (isRumored ? 2.0 : 3.4) + entry.phase);
+
+      entry.marker.position.y = entry.baseY + Math.sin(timeSeconds * 2.6 + entry.phase) * 0.08;
+      entry.marker.rotation.y = timeSeconds * 1.15 + entry.phase;
+
+      if (isRumored) {
+        // Fainter bronze glint for rumored sites
+        entry.beaconMat.color.setHex(0xd4a44a);
+        entry.beaconMat.emissive.setHex(0x6b4a0d);
+        entry.beaconMat.emissiveIntensity = 0.25 + 0.2 * wave;
+        entry.ringMat.color.setHex(0xc99c4a);
+        entry.ringMat.opacity = 0.22 + 0.16 * wave;
+        const rs = 0.88 + 0.12 * wave;
+        entry.ringMesh.scale.set(rs, 1, rs);
+      } else {
+        entry.beaconMat.color.setHex(entry.isEmerald ? 0x45d9a8 : 0xeab94b);
+        entry.beaconMat.emissive.setHex(entry.isEmerald ? 0x127858 : 0x8f5f0c);
+        entry.beaconMat.emissiveIntensity = 0.58 + 0.45 * wave;
+        entry.ringMat.color.setHex(entry.isEmerald ? 0x45d9a8 : 0xeab94b);
+        entry.ringMat.opacity = 0.46 + 0.34 * wave;
+        const rs = 0.94 + 0.24 * wave;
+        entry.ringMesh.scale.set(rs, 1, rs);
+      }
+    }
+  }
+
+  private updateRoutes(world: WorldQueryLike | null, fogEnabled: boolean): void {
+    for (let i = 0; i < this.routeArcs.length; i++) {
+      const arc = this.routeArcs[i];
+      if (!world) {
+        arc.line.visible = false;
+        continue;
+      }
+      if (!fogEnabled) {
+        arc.line.visible = true;
+        arc.mat.opacity = arc.baseOpacity;
+        continue;
+      }
+      const fogA = world.getFog(arc.fromTx, arc.fromTy);
+      const fogB = world.getFog(arc.toTx, arc.toTy);
+      if (fogA === FogLevel.UNCHARTED && fogB === FogLevel.UNCHARTED) {
+        arc.line.visible = false;
+      } else if (fogA !== FogLevel.UNCHARTED && fogB !== FogLevel.UNCHARTED) {
+        arc.line.visible = true;
+        arc.mat.opacity = arc.baseOpacity;
+      } else {
+        arc.line.visible = true;
+        arc.mat.opacity = arc.baseOpacity * 0.35;
+      }
+    }
+  }
+
   private buildMissionMiniature(phase: number, rotY: number): THREE.Group {
     const root = new THREE.Group();
     root.name = 'Structure_MISSION';
@@ -1831,6 +2244,8 @@ export class WorldProps {
       this.updateBeacons(world, fogEnabled, timeSeconds);
     }
     this.updateSpotBeacons(world ?? this.lastWorld, timeSeconds);
+    this.updateFieldSites(world ?? this.lastWorld, fogEnabled, timeSeconds);
+    this.updateRoutes(world ?? this.lastWorld, fogEnabled);
 
     for (let i = 0; i < this.animatedShips.length; i++) {
       const ship = this.animatedShips[i];
@@ -1859,7 +2274,9 @@ export class WorldProps {
       if (
         child !== this.structureGroup &&
         child !== this.specialAuraGroup &&
-        child !== this.spotBeaconGroup
+        child !== this.spotBeaconGroup &&
+        child !== this.fieldSiteGroup &&
+        child !== this.routeLineGroup
       ) {
         this.group.remove(child);
       }
@@ -1893,5 +2310,6 @@ export class WorldProps {
   dispose(): void {
     this.clearMeshes();
     this.clearStructures();
+    this.clearFieldSitesAndRoutes();
   }
 }

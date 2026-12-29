@@ -231,12 +231,413 @@ function createSignLabelTexture(label: string, accentHex: number): THREE.CanvasT
     ctx.font = 'bold 26px Georgia, serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const text = label.length > 18 ? `${label.slice(0, 17)}…` : label;
-    ctx.fillText(text.toUpperCase(), canvas.width / 2, canvas.height / 2 + 1);
+    const text = label.length > 20 ? `${label.slice(0, 19)}…` : label;
+    ctx.fillText(text.toUpperCase(), canvas.width / 2, canvas.height / 2 + 1, w - 22);
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
+}
+
+/** Creates a sunlit sandy-limestone quay texture for the 1890s colonial port waterfront. */
+function createZanzibarQuayTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    // Sun-bleached coral-limestone and warm coastal sand base
+    ctx.fillStyle = '#d9c8a5';
+    ctx.fillRect(0, 0, size, size);
+
+    // Subtle limestone block paving with warm ochre/cream variation
+    const rowH = 32;
+    for (let row = 0; row < size / rowH; row++) {
+      const y = row * rowH;
+      const offset = (row % 2) * 28;
+      for (let x = -32; x < size + 32; x += 56) {
+        const shade = ((row * 37 + x * 11) & 15) - 7;
+        ctx.fillStyle = `rgb(${220 + shade}, ${202 + shade}, ${166 + shade})`;
+        ctx.fillRect(x + offset + 2, y + 2, 52, rowH - 4);
+      }
+    }
+
+    // Windblown warm sand drifts across the limestone plaza
+    for (let i = 0; i < 480; i++) {
+      const px = (i * 89 + 17) % size;
+      const py = (i * 131 + 43) % size;
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(246, 232, 198, 0.22)' : 'rgba(168, 138, 96, 0.12)';
+      ctx.fillRect(px, py, 6 + (i % 8), 3 + (i % 4));
+    }
+
+    // Subtle compass-like colonial harbor promenade medallion
+    ctx.strokeStyle = 'rgba(146, 114, 72, 0.34)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(size / 2, size * 0.56, 86, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(68, 138, 128, 0.28)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(size / 2, size * 0.56, 70, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Soft coastal salt-darkened border along south harbor edge
+    const grad = ctx.createLinearGradient(0, size * 0.8, 0, size);
+    grad.addColorStop(0, 'rgba(128, 108, 82, 0)');
+    grad.addColorStop(1, 'rgba(92, 76, 54, 0.28)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, size * 0.8, size, size * 0.2);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Creates a luminous tropical turquoise harbor water texture for Zanzibar. */
+function createTropicalWaterTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createLinearGradient(0, 0, 0, size);
+    grad.addColorStop(0, '#36a8a8');
+    grad.addColorStop(0.5, '#258c96');
+    grad.addColorStop(1, '#1d6f82');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+
+    // Bright turquoise caustic ripples
+    ctx.strokeStyle = 'rgba(184, 244, 240, 0.28)';
+    ctx.lineWidth = 2.5;
+    for (let y = 10; y < size; y += 16) {
+      ctx.beginPath();
+      for (let x = 0; x <= size; x += 8) {
+        const wave = Math.sin((x / size) * Math.PI * 4 + y * 0.35) * 4.0;
+        if (x === 0) ctx.moveTo(x, y + wave);
+        else ctx.lineTo(x, y + wave);
+      }
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = 'rgba(255, 252, 232, 0.14)';
+    for (let i = 0; i < 220; i++) {
+      const px = (i * 61) % size;
+      const py = (i * 103) % size;
+      ctx.fillRect(px, py, 9, 2);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Creates a crisp miniature station clockface texture for the Ticket Office gable. */
+function createClockfaceTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const c = size / 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    // Brass bezel
+    ctx.fillStyle = '#c4963c';
+    ctx.beginPath();
+    ctx.arc(c, c, 58, 0, Math.PI * 2);
+    ctx.fill();
+    // Ivory clock face
+    ctx.fillStyle = '#f8f2e2';
+    ctx.beginPath();
+    ctx.arc(c, c, 48, 0, Math.PI * 2);
+    ctx.fill();
+    // Hour ticks
+    ctx.strokeStyle = '#2d2318';
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      ctx.lineWidth = i % 3 === 0 ? 5 : 2.5;
+      ctx.beginPath();
+      ctx.moveTo(c + Math.cos(a) * 35, c + Math.sin(a) * 35);
+      ctx.lineTo(c + Math.cos(a) * 44, c + Math.sin(a) * 44);
+      ctx.stroke();
+    }
+    // Hands showing 10:10
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(c, c);
+    ctx.lineTo(c - 18, c - 14);
+    ctx.stroke();
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(c, c);
+    ctx.lineTo(c + 24, c - 20);
+    ctx.stroke();
+    // Center pin
+    ctx.fillStyle = '#b8362a';
+    ctx.beginPath();
+    ctx.arc(c, c, 5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Builds a stylized leaning coastal palm tree with curved trunk, arched fronds & coconuts. */
+function buildPalmTree(
+  tracker: ReturnType<typeof createResourceTracker>,
+  scale = 1,
+  leanAngle = 0,
+): { group: THREE.Group; crown: THREE.Group } {
+  const group = new THREE.Group();
+  group.scale.setScalar(scale);
+  group.rotation.y = leanAngle;
+
+  const trunkMat = tracker.mat(
+    new THREE.MeshStandardMaterial({ color: 0x8a6844, roughness: 0.9, flatShading: true }),
+  );
+  const frondMat = tracker.mat(
+    new THREE.MeshStandardMaterial({
+      color: 0x3b8a4e,
+      roughness: 0.78,
+      side: THREE.DoubleSide,
+      flatShading: true,
+    }),
+  );
+  const frondDarkMat = tracker.mat(
+    new THREE.MeshStandardMaterial({
+      color: 0x2c6e3d,
+      roughness: 0.82,
+      side: THREE.DoubleSide,
+      flatShading: true,
+    }),
+  );
+  const nutMat = tracker.mat(
+    new THREE.MeshStandardMaterial({ color: 0x5c3e24, roughness: 0.88, flatShading: true }),
+  );
+
+  // Curved segmented trunk
+  const segCount = 5;
+  let px = 0;
+  let py = 0;
+  for (let i = 0; i < segCount; i++) {
+    const t = i / segCount;
+    const rBot = 0.22 - t * 0.08;
+    const rTop = 0.20 - t * 0.08;
+    const h = 0.72;
+    const seg = new THREE.Mesh(tracker.geo(new THREE.CylinderGeometry(rTop, rBot, h, 7)), trunkMat);
+    const lean = 0.09 + t * 0.09;
+    seg.position.set(px + Math.sin(lean) * (h * 0.5), py + Math.cos(lean) * (h * 0.5), 0);
+    seg.rotation.z = -lean;
+    seg.castShadow = true;
+    group.add(seg);
+    px += Math.sin(lean) * (h * 0.92);
+    py += Math.cos(lean) * (h * 0.92);
+  }
+
+  const crown = new THREE.Group();
+  crown.position.set(px, py, 0);
+  group.add(crown);
+
+  // 3 coconuts clustered at crown base
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2;
+    const nut = new THREE.Mesh(tracker.geo(new THREE.SphereGeometry(0.11, 6, 5)), nutMat);
+    nut.position.set(Math.cos(a) * 0.14, -0.05, Math.sin(a) * 0.14);
+    crown.add(nut);
+  }
+
+  // 7 arched palm fronds radiating outward
+  const frondCount = 7;
+  for (let i = 0; i < frondCount; i++) {
+    const a = (i / frondCount) * Math.PI * 2 + (i % 2) * 0.12;
+    const holder = new THREE.Group();
+    holder.rotation.y = a;
+    const mat = i % 2 === 0 ? frondMat : frondDarkMat;
+
+    const innerGeo = tracker.geo(new THREE.BoxGeometry(0.95, 0.04, 0.34));
+    innerGeo.translate(0.46, 0, 0);
+    const inner = new THREE.Mesh(innerGeo, mat);
+    inner.rotation.z = 0.34;
+    inner.castShadow = true;
+
+    const outerGeo = tracker.geo(new THREE.ConeGeometry(0.18, 1.05, 4));
+    outerGeo.rotateZ(-Math.PI / 2);
+    outerGeo.scale(1, 0.16, 1);
+    outerGeo.translate(0.52, 0, 0);
+    const outer = new THREE.Mesh(outerGeo, mat);
+    outer.position.set(0.84, 0.28, 0);
+    outer.rotation.z = -0.32;
+    outer.castShadow = true;
+
+    holder.add(inner, outer);
+    crown.add(holder);
+  }
+
+  return { group, crown };
+}
+
+/** Builds a stylized 1890s paddle/funnel steamboat for the Zanzibar Steamer Pier. */
+function buildHarborSteamboat(tracker: ReturnType<typeof createResourceTracker>): {
+  group: THREE.Group;
+  pennant: THREE.Mesh;
+  puffs: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; phase: number; baseY: number }>;
+} {
+  const group = new THREE.Group();
+
+  const hullMat = tracker.mat(
+    new THREE.MeshStandardMaterial({ color: 0x25282e, roughness: 0.58, metalness: 0.38, flatShading: true }),
+  );
+  const redTrimMat = tracker.mat(
+    new THREE.MeshStandardMaterial({ color: 0xb8362a, roughness: 0.62, flatShading: true }),
+  );
+  const whiteDeckMat = tracker.mat(
+    new THREE.MeshStandardMaterial({ color: 0xf4efe3, roughness: 0.72, flatShading: true }),
+  );
+  const awningMat = tracker.mat(
+    new THREE.MeshStandardMaterial({
+      color: 0xebe0c4,
+      roughness: 0.88,
+      side: THREE.DoubleSide,
+      flatShading: true,
+    }),
+  );
+  const woodMat = tracker.mat(
+    new THREE.MeshStandardMaterial({ color: 0x70492a, roughness: 0.82, flatShading: true }),
+  );
+  const brassMat = tracker.mat(
+    new THREE.MeshStandardMaterial({ color: PALETTE.BRASS_BRIGHT, roughness: 0.28, metalness: 0.85 }),
+  );
+  const windowMat = tracker.mat(
+    new THREE.MeshStandardMaterial({ color: 0x233540, roughness: 0.35, metalness: 0.3 }),
+  );
+  const flagMat = tracker.mat(
+    new THREE.MeshStandardMaterial({ color: 0xc2382c, roughness: 0.6, side: THREE.DoubleSide }),
+  );
+
+  // Black iron hull with waterline red anti-fouling stripe
+  const lowerHull = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(4.1, 0.28, 1.48)), redTrimMat);
+  lowerHull.position.set(0, 0.08, 0);
+  const hull = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(4.2, 0.66, 1.54)), hullMat);
+  hull.position.set(0, 0.52, 0);
+  hull.castShadow = true;
+  hull.receiveShadow = true;
+  group.add(lowerHull, hull);
+
+  // Tapered iron bow & rounded stern counter
+  const prowGeo = tracker.geo(new THREE.ConeGeometry(0.95, 1.45, 4));
+  prowGeo.rotateZ(-Math.PI / 2);
+  prowGeo.rotateX(Math.PI / 4);
+  const prow = new THREE.Mesh(prowGeo, hullMat);
+  prow.position.set(2.8, 0.48, 0);
+  prow.scale.set(1, 0.68, 0.92);
+  prow.castShadow = true;
+  const stern = new THREE.Mesh(tracker.geo(new THREE.CylinderGeometry(0.75, 0.68, 0.66, 10)), hullMat);
+  stern.position.set(-2.1, 0.52, 0);
+  stern.castShadow = true;
+  group.add(prow, stern);
+
+  // Brass gunwale trim along hull top
+  const trim = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(4.28, 0.07, 1.6)), brassMat);
+  trim.position.set(0, 0.87, 0);
+  group.add(trim);
+
+  // White upper passenger cabin deck
+  const cabin = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(2.65, 0.72, 1.18)), whiteDeckMat);
+  cabin.position.set(-0.2, 1.24, 0);
+  cabin.castShadow = true;
+  cabin.receiveShadow = true;
+  group.add(cabin);
+
+  // Porthole/window band along cabin sides
+  const winBand = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(2.2, 0.22, 1.22)), windowMat);
+  winBand.position.set(-0.2, 1.32, 0);
+  group.add(winBand);
+
+  // Wheelhouse bridge forward
+  const bridge = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(0.82, 0.62, 0.94)), whiteDeckMat);
+  bridge.position.set(0.65, 1.88, 0);
+  bridge.castShadow = true;
+  const bridgeRoof = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(0.96, 0.1, 1.08)), woodMat);
+  bridgeRoof.position.set(0.65, 2.22, 0);
+  const bridgeWin = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(0.86, 0.2, 0.8)), windowMat);
+  bridgeWin.position.set(0.65, 1.98, 0);
+  group.add(bridge, bridgeRoof, bridgeWin);
+
+  // Canvas awning canopy stretched over the aft promenade deck
+  const awning = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(2.8, 0.08, 1.36)), awningMat);
+  awning.position.set(-0.35, 2.15, 0);
+  awning.castShadow = true;
+  group.add(awning);
+  for (const ax of [-1.65, -0.35, 0.95]) {
+    for (const az of [-0.6, 0.6]) {
+      const stanchion = new THREE.Mesh(tracker.geo(new THREE.CylinderGeometry(0.028, 0.028, 0.6, 5)), brassMat);
+      stanchion.position.set(ax, 1.84, az);
+      group.add(stanchion);
+    }
+  }
+
+  // Side paddlewheel housings with bright spokes
+  for (const side of [-1, 1]) {
+    const housing = new THREE.Mesh(
+      tracker.geo(new THREE.CylinderGeometry(0.56, 0.56, 0.28, 12, 1, false, 0, Math.PI)),
+      whiteDeckMat,
+    );
+    housing.rotation.z = Math.PI / 2;
+    housing.rotation.y = Math.PI / 2;
+    housing.position.set(-0.15, 0.42, side * 0.86);
+    housing.castShadow = true;
+    const wheel = new THREE.Mesh(tracker.geo(new THREE.CylinderGeometry(0.46, 0.46, 0.22, 10)), redTrimMat);
+    wheel.rotation.x = Math.PI / 2;
+    wheel.position.set(-0.15, 0.34, side * 0.88);
+    group.add(housing, wheel);
+  }
+
+  // Tall black smokestack with signature red band & brass lip
+  const funnel = new THREE.Mesh(tracker.geo(new THREE.CylinderGeometry(0.24, 0.28, 2.2, 12)), hullMat);
+  funnel.position.set(-0.45, 2.95, 0);
+  funnel.castShadow = true;
+  const redBand = new THREE.Mesh(tracker.geo(new THREE.CylinderGeometry(0.256, 0.264, 0.48, 12)), redTrimMat);
+  redBand.position.set(-0.45, 3.35, 0);
+  const lip = new THREE.Mesh(tracker.geo(new THREE.CylinderGeometry(0.275, 0.25, 0.12, 12)), brassMat);
+  lip.position.set(-0.45, 4.02, 0);
+  group.add(funnel, redBand, lip);
+
+  // Rising/fading steam puff spheres above the smokestack
+  const puffs: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; phase: number; baseY: number }> = [];
+  for (let i = 0; i < 4; i++) {
+    const mat = tracker.mat(
+      new THREE.MeshBasicMaterial({
+        color: 0xfaf7f0,
+        transparent: true,
+        opacity: 0.52,
+        depthWrite: false,
+      }),
+    );
+    const mesh = new THREE.Mesh(tracker.geo(new THREE.IcosahedronGeometry(0.22, 1)), mat);
+    mesh.position.set(-0.45, 4.35, 0);
+    group.add(mesh);
+    puffs.push({ mesh, mat, phase: i * 0.25, baseY: 4.18 });
+  }
+
+  // Slender bow flagstaff & fluttering pennant
+  const mast = new THREE.Mesh(tracker.geo(new THREE.CylinderGeometry(0.032, 0.042, 1.8, 6)), brassMat);
+  mast.position.set(1.85, 1.75, 0);
+  const penGeo = tracker.geo(new THREE.PlaneGeometry(0.82, 0.26, 3, 1));
+  penGeo.translate(-0.41, 0, 0);
+  const pennant = new THREE.Mesh(penGeo, flagMat);
+  pennant.position.set(1.85, 2.52, 0);
+  group.add(mast, pennant);
+
+  return { group, pennant, puffs };
 }
 
 /** Builds a stylized conquistador expedition token with fluttering pennant matching overworld Style A. */
@@ -595,6 +996,12 @@ export class InteriorDioramaRenderer {
   private waterfrontHalfD = 8;
   private waterfrontWaterTex: THREE.CanvasTexture | null = null;
   private waterfrontCaravel: { group: THREE.Group; pennant: THREE.Mesh } | null = null;
+  private waterfrontSteamboat: {
+    group: THREE.Group;
+    pennant: THREE.Mesh;
+    puffs: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; phase: number; baseY: number }>;
+  } | null = null;
+  private waterfrontPalmCrowns: Array<{ crown: THREE.Group; phase: number }> = [];
   private waterfrontBuildings: BuildingVisual[] = [];
   private waterfrontPlayer: ReturnType<typeof buildPlayerToken>;
   private waterfrontWaypoint: ReturnType<typeof buildWaypointMarker>;
@@ -1524,6 +1931,8 @@ export class InteriorDioramaRenderer {
     this.waterfrontEnvRes.dispose();
     this.waterfrontWaterTex = null;
     this.waterfrontCaravel = null;
+    this.waterfrontSteamboat = null;
+    this.waterfrontPalmCrowns = [];
     this.waterfrontBuildings = [];
   }
 
@@ -1531,6 +1940,10 @@ export class InteriorDioramaRenderer {
     this.clearWaterfrontEnvironment();
     this.waterfrontHalfW = state.halfWidth;
     this.waterfrontHalfD = state.halfDepth;
+    if (state.theme === 'zanzibar') {
+      this.rebuildZanzibarWaterfront(state);
+      return;
+    }
     const hw = state.halfWidth;
     const hd = state.halfDepth;
     const res = this.waterfrontEnvRes;
@@ -1658,6 +2071,468 @@ export class InteriorDioramaRenderer {
     for (const b of state.buildings) {
       this.buildWaterfrontBuilding(b, hd);
     }
+  }
+
+  // =========================================================================
+  // 1890s COLONIAL PORT QUAY (ZANZIBAR)
+  // =========================================================================
+
+  private rebuildZanzibarWaterfront(state: WaterfrontState): void {
+    const hw = state.halfWidth;
+    const hd = state.halfDepth;
+    const res = this.waterfrontEnvRes;
+
+    const harborDepth = 8.8;
+    const totalDepth = hd * 2 + harborDepth;
+    const centerZ = harborDepth * 0.5;
+
+    // 1. Walnut tabletop plinth & brass rim rail framing quay and turquoise harbor
+    const plinthPad = 2.6;
+    const plinthH = 1.6;
+    const plinth = new THREE.Mesh(
+      res.geo(new THREE.BoxGeometry(hw * 2 + plinthPad * 2, plinthH, totalDepth + plinthPad * 2)),
+      res.mat(new THREE.MeshStandardMaterial({ color: PALETTE.WOOD_PLINTH, roughness: 0.72, metalness: 0.08 })),
+    );
+    plinth.position.set(0, -plinthH * 0.5 - 0.55, centerZ);
+    plinth.receiveShadow = true;
+    this.waterfrontEnvGroup.add(plinth);
+
+    const brassMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: PALETTE.BRASS, roughness: 0.34, metalness: 0.78 }),
+    );
+    const railT = 0.45;
+    const railH = 0.24;
+    const rails: Array<[number, number, number, number]> = [
+      [0, -hd - 1.1, hw * 2 + 2.6, railT],
+      [0, hd + harborDepth + 1.1, hw * 2 + 2.6, railT],
+      [-hw - 1.1, centerZ, railT, totalDepth + 1.8],
+      [hw + 1.1, centerZ, railT, totalDepth + 1.8],
+    ];
+    for (const [rx, rz, rw, rd] of rails) {
+      const rail = new THREE.Mesh(res.geo(new THREE.BoxGeometry(rw, railH, rd)), brassMat);
+      rail.position.set(rx, -0.4, rz);
+      this.waterfrontEnvGroup.add(rail);
+    }
+
+    // 2. Tropical turquoise harbor water plane on south side
+    const waterTex = res.tex(createTropicalWaterTexture());
+    waterTex.repeat.set(3.5, 1.5);
+    this.waterfrontWaterTex = waterTex;
+    const waterGeo = res.geo(new THREE.PlaneGeometry(hw * 2 + 1.8, harborDepth + 2.0));
+    waterGeo.rotateX(-Math.PI / 2);
+    const waterMesh = new THREE.Mesh(
+      waterGeo,
+      res.mat(
+        new THREE.MeshStandardMaterial({
+          map: waterTex,
+          color: 0xffffff,
+          roughness: 0.34,
+          metalness: 0.16,
+        }),
+      ),
+    );
+    waterMesh.position.set(0, -0.42, hd + harborDepth * 0.5);
+    waterMesh.receiveShadow = true;
+    this.waterfrontEnvGroup.add(waterMesh);
+
+    // 3. Sandy-limestone colonial quay slab (y = 0 playable top surface)
+    const quaySideMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0xbda784, roughness: 0.9, flatShading: true }),
+    );
+    const quaySlab = new THREE.Mesh(
+      res.geo(new THREE.BoxGeometry(hw * 2 + 1.6, 0.72, hd * 2 + 1.4)),
+      quaySideMat,
+    );
+    quaySlab.position.set(0, -0.37, 0);
+    quaySlab.receiveShadow = true;
+    quaySlab.castShadow = true;
+    this.waterfrontEnvGroup.add(quaySlab);
+
+    const quayTex = res.tex(createZanzibarQuayTexture());
+    const quayTopGeo = res.geo(new THREE.PlaneGeometry(hw * 2 + 1.6, hd * 2 + 1.4));
+    quayTopGeo.rotateX(-Math.PI / 2);
+    const quayTop = new THREE.Mesh(
+      quayTopGeo,
+      res.mat(new THREE.MeshStandardMaterial({ map: quayTex, roughness: 0.86, metalness: 0.03 })),
+    );
+    quayTop.position.y = 0;
+    quayTop.receiveShadow = true;
+    this.waterfrontEnvGroup.add(quayTop);
+
+    // Limestone coping bollards & brass promenade lamp posts along south quay edge
+    const bollardMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0x6f6252, roughness: 0.8, flatShading: true }),
+    );
+    const ironMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0x2c3035, roughness: 0.45, metalness: 0.65 }),
+    );
+    const lampGlowMat = res.mat(
+      new THREE.MeshStandardMaterial({
+        color: 0xffe296,
+        emissive: 0xffa833,
+        emissiveIntensity: 0.85,
+      }),
+    );
+    for (let x = -hw + 1.6; x <= hw - 1.6; x += 4.2) {
+      const bollard = new THREE.Mesh(res.geo(new THREE.CylinderGeometry(0.18, 0.24, 0.5, 7)), bollardMat);
+      bollard.position.set(x, 0.25, hd + 0.42);
+      bollard.castShadow = true;
+      this.waterfrontEnvGroup.add(bollard);
+    }
+    for (const lx of [-hw + 2.8, 0, hw - 2.8]) {
+      const pole = new THREE.Mesh(res.geo(new THREE.CylinderGeometry(0.06, 0.09, 2.2, 6)), ironMat);
+      pole.position.set(lx, 1.1, hd + 0.15);
+      pole.castShadow = true;
+      const globe = new THREE.Mesh(res.geo(new THREE.SphereGeometry(0.17, 8, 6)), lampGlowMat);
+      globe.position.set(lx, 2.3, hd + 0.15);
+      this.waterfrontEnvGroup.add(pole, globe);
+    }
+
+    // 4. Stylized palm trees framing north promenade and east/west corners
+    const palmPlacements: Array<[number, number, number, number]> = [
+      [-hw + 1.1, -hd + 0.9, 1.15, 0.35],
+      [hw - 1.1, -hd + 0.9, 1.1, Math.PI - 0.35],
+      [-hw + 0.85, hd - 0.9, 0.95, 0.18],
+      [hw - 0.85, hd - 0.9, 1.0, Math.PI - 0.22],
+      [-hw * 0.34, -hd - 0.15, 1.02, -0.4],
+      [hw * 0.34, -hd - 0.15, 1.06, 2.75],
+    ];
+    for (let i = 0; i < palmPlacements.length; i++) {
+      const [px, pz, scale, lean] = palmPlacements[i];
+      const palm = buildPalmTree(res, scale, lean);
+      palm.group.position.set(px, 0, pz);
+      this.waterfrontEnvGroup.add(palm.group);
+      this.waterfrontPalmCrowns.push({ crown: palm.crown, phase: i * 1.17 });
+    }
+
+    // 5. Timber Steamer Pier extending south from the `ship` building
+    const shipBldg = state.buildings.find((b) => b.id === 'ship');
+    const pierX = shipBldg ? shipBldg.x : -hw * 0.55;
+
+    const timberMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0x6f4b2f, roughness: 0.88, flatShading: true }),
+    );
+    const pierDeck = new THREE.Mesh(res.geo(new THREE.BoxGeometry(2.9, 0.24, 6.6)), timberMat);
+    pierDeck.position.set(pierX, -0.05, hd + 3.55);
+    pierDeck.castShadow = true;
+    pierDeck.receiveShadow = true;
+    this.waterfrontEnvGroup.add(pierDeck);
+
+    for (const px of [-1.2, 1.2]) {
+      for (const pz of [1.1, 3.5, 6.0]) {
+        const pile = new THREE.Mesh(res.geo(new THREE.CylinderGeometry(0.15, 0.17, 1.3, 6)), timberMat);
+        pile.position.set(pierX + px, -0.26, hd + pz);
+        pile.castShadow = true;
+        this.waterfrontEnvGroup.add(pile);
+      }
+    }
+
+    // Expedition trunk & pier bollard lamp at end of pier
+    const trunkBox = new THREE.Mesh(res.geo(new THREE.BoxGeometry(0.75, 0.45, 0.5)), timberMat);
+    trunkBox.position.set(pierX - 0.72, 0.29, hd + 4.8);
+    trunkBox.castShadow = true;
+    const pierLampPost = new THREE.Mesh(res.geo(new THREE.CylinderGeometry(0.05, 0.07, 1.5, 6)), ironMat);
+    pierLampPost.position.set(pierX + 1.1, 0.82, hd + 6.4);
+    const pierLamp = new THREE.Mesh(res.geo(new THREE.SphereGeometry(0.14, 7, 6)), lampGlowMat);
+    pierLamp.position.set(pierX + 1.1, 1.65, hd + 6.4);
+    this.waterfrontEnvGroup.add(trunkBox, pierLampPost, pierLamp);
+
+    // 6. Stylized 1890s paddle/funnel steamboat gently bobbing beside Steamer Pier
+    const steamboat = buildHarborSteamboat(res);
+    steamboat.group.position.set(Math.min(hw - 3.6, pierX + 4.8), -0.34, hd + 4.65);
+    steamboat.group.rotation.y = 0.14;
+    this.waterfrontEnvGroup.add(steamboat.group);
+    this.waterfrontSteamboat = steamboat;
+
+    // 7. Build the 5 distinct colonial port buildings
+    for (const b of state.buildings) {
+      this.buildZanzibarBuilding(b);
+    }
+  }
+
+  private buildZanzibarBuilding(b: WaterfrontBuilding): void {
+    const res = this.waterfrontEnvRes;
+    const g = new THREE.Group();
+    g.position.set(b.x, 0, b.z);
+
+    const limestoneMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0xeee4cf, roughness: 0.84, flatShading: true }),
+    );
+    const terracottaMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0xd07852, roughness: 0.84, flatShading: true }),
+    );
+    const clayRoofMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0xa44b32, roughness: 0.86, flatShading: true }),
+    );
+    const timberMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0x764f2d, roughness: 0.86, flatShading: true }),
+    );
+    const darkTimberMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0x4f341e, roughness: 0.9, flatShading: true }),
+    );
+    const canvasMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0xf4ead2, roughness: 0.92, side: THREE.DoubleSide, flatShading: true }),
+    );
+    const verdigrisMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0x4d8c7c, roughness: 0.56, metalness: 0.25, flatShading: true }),
+    );
+    const emeraldRoofMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0x2a6e54, roughness: 0.62, metalness: 0.14, flatShading: true }),
+    );
+    const slateRoofMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0x4f5f68, roughness: 0.66, metalness: 0.22, flatShading: true }),
+    );
+    const ironMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0x2c3036, roughness: 0.48, metalness: 0.65, flatShading: true }),
+    );
+    const doorMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0x3b2615, roughness: 0.92 }),
+    );
+    const goldMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: PALETTE.BRASS_BRIGHT, roughness: 0.28, metalness: 0.85 }),
+    );
+    const lanternMat = res.mat(
+      new THREE.MeshStandardMaterial({
+        color: 0xffd26a,
+        emissive: 0xff9e2c,
+        emissiveIntensity: 0.6,
+      }),
+    );
+
+    let signY = 4.55;
+    const doorOffsetZ = 1.9;
+
+    if (b.id === 'outfit') {
+      // Society Outfitter: timber storehouse with cream canvas awning & supply crates
+      const body = new THREE.Mesh(res.geo(new THREE.BoxGeometry(3.45, 2.3, 2.6)), timberMat);
+      body.position.y = 1.15;
+      body.castShadow = true;
+      body.receiveShadow = true;
+      const gable = new THREE.Mesh(res.geo(new THREE.ConeGeometry(2.72, 1.15, 4)), darkTimberMat);
+      gable.position.y = 2.86;
+      gable.rotation.y = Math.PI / 4;
+      gable.scale.set(1.24, 1, 0.96);
+      gable.castShadow = true;
+      // Cream canvas awning supported by timber posts
+      const awning = new THREE.Mesh(res.geo(new THREE.BoxGeometry(3.35, 0.1, 1.3)), canvasMat);
+      awning.position.set(0, 1.62, 1.78);
+      awning.rotation.x = 0.26;
+      awning.castShadow = true;
+      for (const px of [-1.45, 1.45]) {
+        const post = new THREE.Mesh(res.geo(new THREE.CylinderGeometry(0.06, 0.06, 1.5, 6)), darkTimberMat);
+        post.position.set(px, 0.75, 2.28);
+        post.castShadow = true;
+        g.add(post);
+      }
+      // Stacked supply crates & canvas roll
+      const crate1 = new THREE.Mesh(res.geo(new THREE.BoxGeometry(0.68, 0.56, 0.58)), timberMat);
+      crate1.position.set(-1.12, 0.28, 1.75);
+      crate1.castShadow = true;
+      const crate2 = new THREE.Mesh(res.geo(new THREE.BoxGeometry(0.54, 0.44, 0.52)), darkTimberMat);
+      crate2.position.set(1.16, 0.22, 1.72);
+      crate2.rotation.y = 0.3;
+      const baleGeo = res.geo(new THREE.CylinderGeometry(0.24, 0.24, 0.85, 8));
+      baleGeo.rotateZ(Math.PI / 2);
+      const bale = new THREE.Mesh(baleGeo, canvasMat);
+      bale.position.set(-1.08, 0.78, 1.72);
+      bale.rotation.y = 0.15;
+      bale.castShadow = true;
+      g.add(body, gable, awning, crate1, crate2, bale);
+      signY = 4.25;
+    } else if (b.id === 'palace') {
+      // Geographical Hall: colonial stone hall with arched portico & verdigris copper dome
+      const body = new THREE.Mesh(res.geo(new THREE.BoxGeometry(4.6, 2.95, 2.95)), limestoneMat);
+      body.position.y = 1.475;
+      body.castShadow = true;
+      body.receiveShadow = true;
+      const plinth = new THREE.Mesh(res.geo(new THREE.BoxGeometry(4.95, 0.24, 3.65)), limestoneMat);
+      plinth.position.set(0, 0.12, 0.25);
+      plinth.receiveShadow = true;
+      const cornice = new THREE.Mesh(res.geo(new THREE.BoxGeometry(4.85, 0.26, 3.2)), goldMat);
+      cornice.position.y = 3.04;
+      // Arched portico drum & pillars
+      for (const cx of [-1.45, -0.48, 0.48, 1.45]) {
+        const col = new THREE.Mesh(res.geo(new THREE.CylinderGeometry(0.15, 0.17, 2.15, 8)), limestoneMat);
+        col.position.set(cx, 1.2, 1.78);
+        col.castShadow = true;
+        g.add(col);
+      }
+      const porticoBeam = new THREE.Mesh(res.geo(new THREE.BoxGeometry(3.45, 0.36, 0.85)), limestoneMat);
+      porticoBeam.position.set(0, 2.38, 1.62);
+      porticoBeam.castShadow = true;
+      // Decorative dark arches recessed between pillars
+      for (const ax of [-0.96, 0, 0.96]) {
+        const arch = new THREE.Mesh(
+          res.geo(new THREE.CylinderGeometry(0.36, 0.36, 0.14, 10, 1, false, Math.PI / 2, Math.PI)),
+          doorMat,
+        );
+        arch.rotation.x = Math.PI / 2;
+        arch.position.set(ax, 1.98, 1.5);
+        g.add(arch);
+      }
+      // Octagonal drum + verdigris copper dome + brass finial
+      const drum = new THREE.Mesh(res.geo(new THREE.CylinderGeometry(1.32, 1.38, 0.65, 12)), limestoneMat);
+      drum.position.y = 3.42;
+      drum.castShadow = true;
+      const dome = new THREE.Mesh(
+        res.geo(new THREE.SphereGeometry(1.26, 14, 9, 0, Math.PI * 2, 0, Math.PI * 0.5)),
+        verdigrisMat,
+      );
+      dome.position.y = 3.68;
+      dome.castShadow = true;
+      const spire = new THREE.Mesh(res.geo(new THREE.OctahedronGeometry(0.24, 0)), goldMat);
+      spire.position.y = 5.1;
+      g.add(body, plinth, cornice, porticoBeam, drum, dome, spire);
+      signY = 6.0;
+    } else if (b.id === 'home') {
+      // Harbor Inn: warm terracotta veranda inn with lantern posts
+      const body = new THREE.Mesh(res.geo(new THREE.BoxGeometry(3.3, 2.35, 2.5)), terracottaMat);
+      body.position.y = 1.175;
+      body.castShadow = true;
+      body.receiveShadow = true;
+      const roof = new THREE.Mesh(res.geo(new THREE.ConeGeometry(2.65, 1.15, 4)), clayRoofMat);
+      roof.position.y = 2.92;
+      roof.rotation.y = Math.PI / 4;
+      roof.scale.set(1.24, 1, 0.96);
+      roof.castShadow = true;
+      // Shaded colonnade veranda
+      const verandaRoof = new THREE.Mesh(res.geo(new THREE.BoxGeometry(3.55, 0.16, 1.25)), timberMat);
+      verandaRoof.position.set(0, 1.56, 1.72);
+      verandaRoof.rotation.x = 0.18;
+      verandaRoof.castShadow = true;
+      for (const vx of [-1.45, -0.5, 0.5, 1.45]) {
+        const vPost = new THREE.Mesh(res.geo(new THREE.CylinderGeometry(0.065, 0.075, 1.55, 6)), limestoneMat);
+        vPost.position.set(vx, 0.775, 2.15);
+        vPost.castShadow = true;
+        g.add(vPost);
+      }
+      // Twin flanking iron lantern posts out front
+      for (const lx of [-1.75, 1.75]) {
+        const lPost = new THREE.Mesh(res.geo(new THREE.CylinderGeometry(0.05, 0.075, 1.75, 6)), ironMat);
+        lPost.position.set(lx, 0.875, 2.45);
+        lPost.castShadow = true;
+        const lGlobe = new THREE.Mesh(res.geo(new THREE.SphereGeometry(0.16, 8, 6)), lanternMat);
+        lGlobe.position.set(lx, 1.82, 2.45);
+        g.add(lPost, lGlobe);
+      }
+      g.add(body, roof, verandaRoof);
+      signY = 4.4;
+    } else if (b.id === 'ship') {
+      // Steamer Pier: dock warehouse & coal hoist gantry
+      const body = new THREE.Mesh(res.geo(new THREE.BoxGeometry(3.5, 2.35, 2.75)), timberMat);
+      body.position.y = 1.175;
+      body.castShadow = true;
+      body.receiveShadow = true;
+      const roof = new THREE.Mesh(res.geo(new THREE.ConeGeometry(2.75, 1.15, 4)), slateRoofMat);
+      roof.position.y = 2.92;
+      roof.rotation.y = Math.PI / 4;
+      roof.scale.set(1.24, 1, 0.98);
+      roof.castShadow = true;
+      const trim = new THREE.Mesh(res.geo(new THREE.BoxGeometry(3.6, 0.2, 2.84)), ironMat);
+      trim.position.y = 2.26;
+      // Coal hoist gantry frame beside warehouse
+      for (const gx of [2.05, 2.85]) {
+        const leg = new THREE.Mesh(res.geo(new THREE.BoxGeometry(0.14, 3.35, 0.14)), ironMat);
+        leg.position.set(gx, 1.675, 0.95);
+        leg.castShadow = true;
+        g.add(leg);
+      }
+      const crossBeam = new THREE.Mesh(res.geo(new THREE.BoxGeometry(1.5, 0.18, 0.18)), ironMat);
+      crossBeam.position.set(2.58, 3.25, 0.95);
+      crossBeam.castShadow = true;
+      const cable = new THREE.Mesh(res.geo(new THREE.CylinderGeometry(0.025, 0.025, 1.85, 5)), ironMat);
+      cable.position.set(3.12, 2.28, 0.95);
+      const coalBin = new THREE.Mesh(res.geo(new THREE.BoxGeometry(0.85, 0.45, 0.85)), darkTimberMat);
+      coalBin.position.set(2.45, 0.225, 0.95);
+      const coalHeap = new THREE.Mesh(res.geo(new THREE.ConeGeometry(0.38, 0.34, 6)), ironMat);
+      coalHeap.position.set(2.45, 0.56, 0.95);
+      g.add(body, roof, trim, crossBeam, cable, coalBin, coalHeap);
+      signY = 4.65;
+    } else {
+      // Ticket Office: emerald-roofed railway/steamer station kiosk with clockface & arched window
+      const body = new THREE.Mesh(res.geo(new THREE.BoxGeometry(3.15, 2.2, 2.45)), limestoneMat);
+      body.position.y = 1.1;
+      body.castShadow = true;
+      body.receiveShadow = true;
+      const skirt = new THREE.Mesh(res.geo(new THREE.BoxGeometry(3.3, 0.52, 2.58)), emeraldRoofMat);
+      skirt.position.y = 0.26;
+      const roof = new THREE.Mesh(res.geo(new THREE.ConeGeometry(2.52, 1.48, 4)), emeraldRoofMat);
+      roof.position.y = 2.94;
+      roof.rotation.y = Math.PI / 4;
+      roof.scale.set(1.22, 1, 0.96);
+      roof.castShadow = true;
+      const finial = new THREE.Mesh(res.geo(new THREE.OctahedronGeometry(0.2, 0)), goldMat);
+      finial.position.y = 3.78;
+      // Front clock gable & crisp clockface texture
+      const gable = new THREE.Mesh(res.geo(new THREE.BoxGeometry(1.12, 0.95, 0.36)), emeraldRoofMat);
+      gable.position.set(0, 2.48, 1.2);
+      gable.castShadow = true;
+      const clockTex = res.tex(createClockfaceTexture());
+      const clockGeo = res.geo(new THREE.CircleGeometry(0.38, 20));
+      const clockMesh = new THREE.Mesh(
+        clockGeo,
+        res.mat(new THREE.MeshBasicMaterial({ map: clockTex, transparent: true })),
+      );
+      clockMesh.position.set(0, 2.52, 1.4);
+      // Arched brass-trimmed ticket window
+      const winArch = new THREE.Mesh(
+        res.geo(new THREE.CylinderGeometry(0.45, 0.45, 0.14, 12, 1, false, Math.PI / 2, Math.PI)),
+        doorMat,
+      );
+      winArch.rotation.x = Math.PI / 2;
+      winArch.position.set(-0.92, 1.18, 1.24);
+      const winRect = new THREE.Mesh(res.geo(new THREE.BoxGeometry(0.9, 0.48, 0.14)), doorMat);
+      winRect.position.set(-0.92, 0.94, 1.24);
+      const counter = new THREE.Mesh(res.geo(new THREE.BoxGeometry(1.06, 0.1, 0.34)), goldMat);
+      counter.position.set(-0.92, 0.7, 1.38);
+      g.add(body, skirt, roof, finial, gable, clockMesh, winArch, winRect, counter);
+      signY = 4.65;
+    }
+
+    // Common doorway & warm lantern
+    const doorZ = b.id === 'palace' ? 1.5 : b.id === 'ship' ? 1.42 : 1.32;
+    const doorY = b.id === 'palace' ? 0.84 : 0.625;
+    const door = new THREE.Mesh(res.geo(new THREE.BoxGeometry(0.82, 1.25, 0.16)), doorMat);
+    door.position.set(b.id === 'pub' ? 0.58 : 0, doorY, doorZ);
+    const lantern = new THREE.Mesh(res.geo(new THREE.SphereGeometry(0.15, 7, 6)), lanternMat);
+    lantern.position.set(b.id === 'pub' ? 1.15 : 0.62, doorY + 0.75, doorZ + 0.16);
+    g.add(door, lantern);
+
+    // Canvas-textured hanging signage label sprite above building
+    const signTex = res.tex(createSignLabelTexture(b.label, b.colorHex));
+    const signMat = res.mat(new THREE.SpriteMaterial({ map: signTex, transparent: true }));
+    const sign = new THREE.Sprite(signMat);
+    sign.position.set(0, signY, 0.35);
+    sign.scale.set(3.85, 1.08, 1);
+    g.add(sign);
+
+    // Glowing doorway ring (brightens when player is nearby)
+    const ringGeo = res.geo(new THREE.RingGeometry(0.75, 1.02, 28));
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = res.mat(
+      new THREE.MeshBasicMaterial({
+        color: PALETTE.BRASS_BRIGHT,
+        transparent: true,
+        opacity: 0.48,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+      }),
+    );
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.position.set(0, 0.03, doorOffsetZ);
+    g.add(ring);
+
+    this.waterfrontEnvGroup.add(g);
+    this.waterfrontBuildings.push({
+      id: b.id,
+      x: b.x,
+      z: b.z,
+      radius: b.radius,
+      ring,
+      ringMat,
+      lanternMat,
+    });
   }
 
   private buildWaterfrontBuilding(b: WaterfrontBuilding, _hd: number): void {
@@ -1873,8 +2748,10 @@ export class InteriorDioramaRenderer {
   }
 
   syncWaterfront(state: WaterfrontState, elapsed: number): void {
+    const theme = state.theme ?? 'seville';
+    const portName = state.portName ?? '';
     const bSig = state.buildings.map((b) => `${b.id}@${b.x},${b.z}`).join('|');
-    const key = `${state.halfWidth}:${state.halfDepth}:${bSig}`;
+    const key = `${theme}:${portName}:${state.halfWidth}:${state.halfDepth}:${bSig}`;
     if (key !== this.waterfrontCacheKey) {
       this.waterfrontCacheKey = key;
       this.rebuildWaterfrontEnvironment(state);
@@ -1887,12 +2764,39 @@ export class InteriorDioramaRenderer {
       this.waterfrontWaterTex.offset.y = Math.sin(elapsed * 0.35) * 0.05;
     }
 
-    // Gently rock the anchored Spanish caravel
+    // Gently rock the anchored Spanish caravel (Seville)
     if (this.waterfrontCaravel) {
       this.waterfrontCaravel.group.position.y = -0.36 + Math.sin(elapsed * 1.9) * 0.09;
       this.waterfrontCaravel.group.rotation.x = Math.sin(elapsed * 1.4) * 0.032;
       this.waterfrontCaravel.group.rotation.z = Math.cos(elapsed * 1.7) * 0.028;
       this.waterfrontCaravel.pennant.rotation.y = Math.sin(elapsed * 4.8) * 0.24;
+    }
+
+    // Gently bob the 1890s paddle/funnel steamboat & drift smokestack puffs (Zanzibar)
+    if (this.waterfrontSteamboat) {
+      const sb = this.waterfrontSteamboat;
+      sb.group.position.y = -0.34 + Math.sin(elapsed * 1.75) * 0.08;
+      sb.group.rotation.x = Math.sin(elapsed * 1.3) * 0.022;
+      sb.group.rotation.z = Math.cos(elapsed * 1.55) * 0.02;
+      sb.pennant.rotation.y = Math.sin(elapsed * 4.6) * 0.24;
+      for (const puff of sb.puffs) {
+        const life = (elapsed * 0.42 + puff.phase) % 1;
+        puff.mesh.position.set(
+          -0.45 - life * 0.85 + Math.sin(elapsed * 1.8 + puff.phase * 6) * 0.08,
+          puff.baseY + life * 1.45,
+          Math.cos(elapsed * 1.4 + puff.phase * 5) * 0.06,
+        );
+        const s = 0.72 + life * 1.35;
+        puff.mesh.scale.setScalar(s);
+        puff.mat.opacity = Math.sin(life * Math.PI) * 0.48;
+      }
+    }
+
+    // Gentle tropical breeze sway on Zanzibar palm crowns
+    for (let i = 0; i < this.waterfrontPalmCrowns.length; i++) {
+      const pc = this.waterfrontPalmCrowns[i];
+      pc.crown.rotation.z = Math.sin(elapsed * 1.35 + pc.phase) * 0.055;
+      pc.crown.rotation.x = Math.cos(elapsed * 1.1 + pc.phase) * 0.04;
     }
 
     // Highlight glowing doorway rings & lanterns (brighter for nearbyBuilding)

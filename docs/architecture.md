@@ -3,7 +3,7 @@
 Reusable TypeScript + Three.js tabletop exploration engine powering a three-episode anthology:
 
 1. **Episode I: Columbus (`1492–1540`)** — `src/episodes/columbus/` *(playable)*
-2. **Episode II: Livingstone (`1890–1895`)** — `src/episodes/livingstone/` *(planned)*
+2. **Episode II: Livingstone (`1890–1895`)** — `src/episodes/livingstone/` *(playable)*
 3. **Episode III: Before the Ice (`c. 12,000 BCE`)** — `src/episodes/before-the-ice/` *(planned)*
 
 All shared contracts live in [`src/engine/types.ts`](../src/engine/types.ts).

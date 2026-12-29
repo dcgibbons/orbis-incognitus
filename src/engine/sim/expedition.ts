@@ -19,8 +19,10 @@ import {
   type EngineEvent,
   type ExpeditionReturnSummary,
   type ExpeditionState,
+  type FieldSite,
   type GameDefinition,
   type HudSnapshot,
+  type LivingstoneExpeditionStatus,
   type PaceMode,
   type Settlement,
   type Structure,
@@ -38,6 +40,13 @@ import {
 } from './encounter.ts';
 import { Inventory } from './inventory.ts';
 import type { ClueJournal } from './journal.ts';
+import {
+  applyExplorerHazardDamage,
+  createInitialExplorerHealth,
+  cureFeverWithMedicine,
+  restAndRecover,
+  tickWeeklyExplorerHealth,
+} from './livingstoneHealth.ts';
 import {
   MISSION_PROTECT_RADIUS,
   checkEuropeReturn,
@@ -126,10 +135,13 @@ export class ExpeditionController {
   private lastAlertMsg = '';
   private activeEncounter: EncounterSession | null = null;
   private lastAutoEnteredSettlementId: number | null = null;
+  private lastAutoEnteredHubId: string | null = null;
   private exploredMacroTiles = new Set<string>();
   private stillSeconds = 0;
   private spottedVillageIds = new Set<number>();
   private demoMode = false;
+  private demoStuckSec = 0;
+  private demoLastTileKey = '';
 
   constructor(
     world: WorldMap,
@@ -183,11 +195,22 @@ export class ExpeditionController {
       missionsBuilt: 0,
       fortsBuilt: 0,
       incaEmpireClaimed: false,
+      health: def.actionPolicy.allowItemInHandBarter && !def.actionPolicy.allowConquest
+        ? createInitialExplorerHealth()
+        : undefined,
     };
 
     this.revealAroundParty();
     this.recordExploredMacroTile(Math.floor(this.state.x), Math.floor(this.state.y));
     this.checkDiscoveries(Math.floor(this.state.x), Math.floor(this.state.y));
+    this.markCurrentHubVisited();
+  }
+
+  public markCurrentHubVisited(): void {
+    const hub =
+      this.world.findNearbyStructure(this.state.x, this.state.y, 1.2, 'PORT') ??
+      this.world.findNearbyStructure(this.state.x, this.state.y, 1.2, 'TICKET_OFFICE');
+    this.lastAutoEnteredHubId = hub ? hub.id : null;
   }
 
   private emitAlert(message: string, throttled = false): void {
@@ -270,6 +293,79 @@ export class ExpeditionController {
     }
   }
 
+  private isLivingstoneMode(): boolean {
+    return this.def.actionPolicy.allowItemInHandBarter && !this.def.actionPolicy.allowConquest;
+  }
+
+  private hasItemTag(tag: string): boolean {
+    return this.inventory.raw.items.some((item) => item.tags.includes(tag));
+  }
+
+  isBurdenedWithCanoe(): boolean {
+    return (
+      this.state.mode === 'land' &&
+      this.hasItemTag('canoe') &&
+      this.inventory.raw.bearers < 4
+    );
+  }
+
+  takeBearings(latestClue?: { title: string; x?: number; y?: number } | null): ClueEntry {
+    const tx = Math.floor(this.world.normalizeX(this.state.x));
+    const ty = Math.max(0, Math.min(this.world.height - 1, Math.floor(this.state.y)));
+    const lat = Math.round(this.world.getLatitudeDeg(this.state.y));
+    const latLabel = Math.abs(lat) < 1 ? '0° EQ' : lat > 0 ? `${lat}°N` : `${Math.abs(lat)}°S`;
+
+    const parts: string[] = [`Position (${tx}, ${ty}) at ${latLabel}.`];
+
+    // Nearest hub (PORT or TICKET_OFFICE)
+    let nearestHub: Structure | null = null;
+    let nearestHubDist = Infinity;
+    let nearestHut: Structure | null = null;
+    let nearestHutDist = Infinity;
+    for (const st of this.world.data.structures) {
+      const d = this.world.distanceTiles(tx, ty, st.x, st.y);
+      if ((st.kind === 'PORT' || st.kind === 'TICKET_OFFICE' || st.allowsFastTravel) && d < nearestHubDist) {
+        nearestHub = st;
+        nearestHubDist = d;
+      }
+      if (st.kind === 'CACHE_HUT' && d < nearestHutDist) {
+        nearestHut = st;
+        nearestHutDist = d;
+      }
+    }
+
+    const bearingTo = (bx: number, by: number): string => {
+      const dx = this.world.deltaX(tx, bx);
+      const dy = by - ty;
+      const ns = dy < -2 ? 'N' : dy > 2 ? 'S' : '';
+      const ew = dx < -2 ? 'W' : dx > 2 ? 'E' : '';
+      return ns + ew || 'HERE';
+    };
+
+    if (nearestHub) {
+      const mi = Math.round(nearestHubDist * this.world.data.tileScaleMiles);
+      parts.push(`Nearest station: ${nearestHub.label} (${mi} mi ${bearingTo(nearestHub.x, nearestHub.y)}).`);
+    }
+    if (nearestHut) {
+      const mi = Math.round(nearestHutDist * this.world.data.tileScaleMiles);
+      parts.push(`Cache Hut: ${mi} mi ${bearingTo(nearestHut.x, nearestHut.y)}.`);
+    }
+    if (latestClue && latestClue.x !== undefined && latestClue.y !== undefined) {
+      const d = this.world.distanceTiles(tx, ty, latestClue.x, latestClue.y);
+      const mi = Math.round(d * this.world.data.tileScaleMiles);
+      parts.push(`Clue "${latestClue.title}": ${mi} mi ${bearingTo(latestClue.x, latestClue.y)}.`);
+    }
+
+    return this.journal.addEntry({
+      dateLabel: this.clock.getDateLabel(),
+      category: 'diary',
+      title: 'Compass Bearings',
+      detail: parts.join(' '),
+      x: tx,
+      y: ty,
+    });
+  }
+
   private findSafeStartCoords(
     world: WorldMap,
     prefX: number,
@@ -277,10 +373,14 @@ export class ExpeditionController {
   ): { x: number; y: number } {
     const px = Math.floor(world.normalizeX(prefX));
     const py = Math.max(0, Math.min(world.height - 1, Math.floor(prefY)));
-    if (isWaterTerrain(world.getTerrain(px, py))) {
+    const wantLand = this.def.startingInventory.ships === 0;
+    const isDesired = (tid: number): boolean =>
+      wantLand ? !isWaterTerrain(tid) && tid !== TerrainId.MOUNTAIN : isWaterTerrain(tid);
+
+    if (isDesired(world.getTerrain(px, py))) {
       return { x: px, y: py };
     }
-    // Search outward for nearest water approach tile
+    // Search outward for nearest desired start tile (water for fleets, land for solo explorers)
     for (let r = 1; r <= 60; r++) {
       for (let dy = -r; dy <= r; dy++) {
         const y = py + dy;
@@ -289,7 +389,7 @@ export class ExpeditionController {
           const x = px + dx;
           if (!world.inBounds(x, y)) continue;
           const nx = Math.floor(world.normalizeX(x));
-          if (isWaterTerrain(world.getTerrain(nx, y))) {
+          if (isDesired(world.getTerrain(nx, y))) {
             return { x: nx, y };
           }
         }
@@ -298,10 +398,10 @@ export class ExpeditionController {
         const x = px + dx;
         if (!world.inBounds(x, py - r) && !world.inBounds(x, py + r)) continue;
         const nx = Math.floor(world.normalizeX(x));
-        if (world.inBounds(nx, py - r) && isWaterTerrain(world.getTerrain(nx, py - r))) {
+        if (world.inBounds(nx, py - r) && isDesired(world.getTerrain(nx, py - r))) {
           return { x: nx, y: py - r };
         }
-        if (world.inBounds(nx, py + r) && isWaterTerrain(world.getTerrain(nx, py + r))) {
+        if (world.inBounds(nx, py + r) && isDesired(world.getTerrain(nx, py + r))) {
           return { x: nx, y: py + r };
         }
       }
@@ -324,10 +424,13 @@ export class ExpeditionController {
     this.lastAlertMsg = '';
     this.activeEncounter = null;
     this.lastAutoEnteredSettlementId = null;
+    this.lastAutoEnteredHubId = null;
     this.exploredMacroTiles.clear();
     this.stillSeconds = 0;
     this.spottedVillageIds.clear();
     this.demoMode = false;
+    this.demoStuckSec = 0;
+    this.demoLastTileKey = '';
     this.state.x = start.x;
     this.state.y = start.y;
     this.state.vx = 0;
@@ -347,6 +450,7 @@ export class ExpeditionController {
     this.state.missionsBuilt = 0;
     this.state.fortsBuilt = 0;
     this.state.incaEmpireClaimed = false;
+    this.state.health = this.isLivingstoneMode() ? createInitialExplorerHealth() : undefined;
     this.state.scores = {
       land: 0,
       rivers: 0,
@@ -358,6 +462,7 @@ export class ExpeditionController {
     this.revealAroundParty();
     this.recordExploredMacroTile(Math.floor(start.x), Math.floor(start.y));
     this.checkDiscoveries(Math.floor(start.x), Math.floor(start.y));
+    this.markCurrentHubVisited();
   }
 
   /**
@@ -403,8 +508,10 @@ export class ExpeditionController {
     // Reset voyage treatment tallies while preserving persistent world outposts/empire state.
     this.state.peacefulVisits = 0;
     this.state.hostileActs = 0;
+    this.state.health = this.isLivingstoneMode() ? createInitialExplorerHealth() : undefined;
 
     this.revealAroundParty();
+    this.markCurrentHubVisited();
   }
 
   setPace(pace: PaceMode): void {
@@ -427,6 +534,8 @@ export class ExpeditionController {
 
   setDemoMode(enabled: boolean): void {
     this.demoMode = enabled;
+    this.demoStuckSec = 0;
+    this.demoLastTileKey = `${Math.floor(this.state.x)},${Math.floor(this.state.y)}`;
     if (!enabled) {
       this.clearWaypoint();
     }
@@ -519,12 +628,31 @@ export class ExpeditionController {
       return;
     }
 
+    const tileKey = `${Math.floor(this.state.x)},${Math.floor(this.state.y)}`;
+    if (tileKey !== this.demoLastTileKey) {
+      this.demoStuckSec = 0;
+      this.demoLastTileKey = tileKey;
+    } else {
+      this.demoStuckSec += dt;
+    }
+
+    if (this.demoStuckSec >= 2.6) {
+      this.clearWaypoint();
+      this.demoStuckSec = 0;
+    }
+
     if (!this.state.autopilot || this.state.targetX === null || this.state.targetY === null) {
       let bestX: number | null = null;
       let bestY: number | null = null;
       let bestScore = -Infinity;
+      const allowLandfall =
+        !this.isLivingstoneMode() && this.state.mode === 'ship' && this.rng.chance(0.2);
+      const lastSettlement =
+        this.lastAutoEnteredSettlementId !== null
+          ? this.world.data.settlements.find((s) => s.id === this.lastAutoEnteredSettlementId)
+          : undefined;
 
-      for (let i = 0; i < 14; i++) {
+      for (let i = 0; i < 18; i++) {
         const angle = this.rng.range(0, Math.PI * 2);
         const dist = this.rng.range(8, 22);
         const cx = Math.floor(this.world.normalizeX(this.state.x + Math.cos(angle) * dist));
@@ -535,15 +663,45 @@ export class ExpeditionController {
         const lat = this.world.getLatitudeDeg(cy);
         if (Math.abs(lat) >= 52) continue;
 
+        // Keep Columbus observer exploring west instead of bouncing into home port corridor
+        if (!this.isLivingstoneMode() && cx >= this.world.width - 14) continue;
+
+        // On land, avoid re-targeting the village we just departed
+        if (
+          this.state.mode !== 'ship' &&
+          lastSettlement &&
+          this.world.distanceTiles(cx, cy, lastSettlement.x, lastSettlement.y) <= 2
+        ) {
+          continue;
+        }
+
         const tid = this.world.getTerrain(cx, cy);
         const isWater = isWaterTerrain(tid);
+        const isWalkableLand = !isWater && tid !== TerrainId.MOUNTAIN;
         const fog = this.world.getFog(cx, cy);
         let score = fog === FogLevel.UNCHARTED ? 25 : 0;
-        if (this.state.mode === 'ship' && isWater) score += 20;
-        else if (this.state.mode !== 'ship' && !isWater && tid !== TerrainId.MOUNTAIN) score += 20;
-        else continue;
 
-        // Slight westward pull early in voyage to cross the Atlantic smoothly
+        if (this.state.mode === 'ship') {
+          if (isWater) {
+            score += 20;
+          } else if (allowLandfall && isWalkableLand) {
+            const touchesWater =
+              isWaterTerrain(this.world.getTerrain(cx + 1, cy)) ||
+              isWaterTerrain(this.world.getTerrain(cx - 1, cy)) ||
+              isWaterTerrain(this.world.getTerrain(cx, cy + 1)) ||
+              isWaterTerrain(this.world.getTerrain(cx, cy - 1));
+            if (!touchesWater) continue;
+            score += 22;
+          } else {
+            continue;
+          }
+        } else if (isWalkableLand) {
+          score += 20;
+        } else {
+          continue;
+        }
+
+        // Slight westward pull early in voyage to cross the ocean smoothly
         const dx = this.world.deltaX(this.state.x, cx);
         if (dx < 0) score += 4;
         score += this.rng.range(0, 6);
@@ -557,6 +715,7 @@ export class ExpeditionController {
 
       if (bestX !== null && bestY !== null) {
         this.setWaypoint(bestX, bestY);
+        this.demoStuckSec = 0;
       }
     }
 
@@ -571,74 +730,166 @@ export class ExpeditionController {
         continue;
       }
 
-      const outcome = tickWeeklyLogistics(this.world, this.state, this.inventory, this.rng);
-      if (outcome.structuresChanged) {
-        this.events.emit({ type: 'structuresChanged' });
-      }
-      for (const msg of outcome.alerts) {
-        this.emitAlert(msg, false);
-      }
-      if (outcome.hazards.length > 0 && outcome.casualties > 0) {
-        const msg = outcome.hazards[0];
+      if (this.isLivingstoneMode() && this.state.health) {
         const tx = Math.floor(this.world.normalizeX(this.state.x));
         const ty = Math.floor(this.state.y);
-        this.journal.addEntry({
-          dateLabel: this.clock.getDateLabel(),
-          category: 'hazard',
-          title: 'EXPEDITION LOSS',
-          detail: msg,
-          x: tx,
-          y: ty,
-        });
-        this.events.emit({
-          type: 'hazard',
-          message: msg,
-          x: tx,
-          y: ty,
-          casualties: outcome.casualties,
-        });
-      }
+        let starving = false;
 
-      // Bearer runaway check
-      if (this.state.alive && this.inventory.raw.bearers > 0) {
-        const runaway = rollBearerRunaway(this.inventory.getState(), this.rng);
-        if (runaway.triggered) {
-          this.inventory.setBearers(Math.max(0, this.inventory.raw.bearers - runaway.lostBearers));
-          this.state.inventory = this.inventory.getState();
-          this.emitAlert(runaway.message, false);
-          this.events.emit({
-            type: 'bearerRunaway',
-            lostBearers: runaway.lostBearers,
-            overloaded: runaway.overloaded,
-            message: runaway.message,
-          });
+        if (this.inventory.raw.foodWeeks > 0) {
+          this.inventory.spendFood(1);
+          this.state.starvingWeeks = 0;
+          this.state.panicked = false;
+
+          const lat = this.world.getLatitudeDeg(this.state.y);
+          if (Math.abs(lat) < 24 && this.inventory.raw.foodWeeks >= 6 && this.rng.chance(0.015)) {
+            const lostFood = Math.floor(this.inventory.raw.foodWeeks / 2);
+            this.inventory.spendFood(lostFood);
+            this.emitAlert('Tropical heat has spoiled half of our provisions!', false);
+          }
+        } else {
+          starving = true;
+          this.state.starvingWeeks += 1;
+          if (this.state.starvingWeeks === 1) {
+            this.emitAlert('Our provisions are completely exhausted!', false);
+          }
+          if (this.state.starvingWeeks >= 2 && !this.state.panicked) {
+            this.state.panicked = true;
+            this.emitAlert('Hunger grips camp — your strength is failing!', false);
+          }
         }
-      }
 
-      // Under-garrisoned fort revolts
-      if (this.state.alive) {
-        const revolts = tickFortRevolts(this.world, this.rng);
-        if (revolts.length > 0) {
-          for (const revolt of revolts) {
-            this.emitAlert(revolt.message, false);
+        const prevHp = this.state.health.hp;
+        const healthTick = tickWeeklyExplorerHealth(
+          this.state.health,
+          this.hasItemTag('medicine'),
+          starving,
+        );
+        this.state.inventory = this.inventory.getState();
+
+        if (healthTick.message) {
+          this.emitAlert(healthTick.message, false);
+          if (healthTick.hpDelta < 0) {
             this.journal.addEntry({
               dateLabel: this.clock.getDateLabel(),
               category: 'hazard',
-              title: 'FORT REVOLT',
-              detail: revolt.message,
+              title: this.state.health.hasFever ? 'TROPICAL FEVER' : 'EXHAUSTION',
+              detail: healthTick.message,
+              x: tx,
+              y: ty,
             });
             this.events.emit({
-              type: 'fortRevolt',
-              settlementId: revolt.settlementId,
-              settlementName: revolt.settlementName,
-              message: revolt.message,
+              type: 'hazard',
+              message: healthTick.message,
+              x: tx,
+              y: ty,
+              casualties: this.state.health.hp <= 0 ? 1 : 0,
+            });
+          } else if (healthTick.recoveredFever) {
+            this.journal.addEntry({
+              dateLabel: this.clock.getDateLabel(),
+              category: 'diary',
+              title: 'FEVER BROKEN',
+              detail: healthTick.message,
+              x: tx,
+              y: ty,
             });
           }
+        }
+
+        if (this.state.health.hp <= 0 && prevHp >= 0) {
+          this.inventory.removeMen(this.inventory.raw.men);
+          this.state.inventory = this.inventory.getState();
+          this.triggerReturnSummary('expedition_lost');
+          break;
+        }
+      } else {
+        const outcome = tickWeeklyLogistics(this.world, this.state, this.inventory, this.rng);
+        if (outcome.structuresChanged) {
           this.events.emit({ type: 'structuresChanged' });
+        }
+        for (const msg of outcome.alerts) {
+          this.emitAlert(msg, false);
+        }
+        if (outcome.hazards.length > 0 && outcome.casualties > 0) {
+          const msg = outcome.hazards[0];
+          const tx = Math.floor(this.world.normalizeX(this.state.x));
+          const ty = Math.floor(this.state.y);
+          this.journal.addEntry({
+            dateLabel: this.clock.getDateLabel(),
+            category: 'hazard',
+            title: 'EXPEDITION LOSS',
+            detail: msg,
+            x: tx,
+            y: ty,
+          });
+          this.events.emit({
+            type: 'hazard',
+            message: msg,
+            x: tx,
+            y: ty,
+            casualties: outcome.casualties,
+          });
+        }
+
+        // Bearer runaway check
+        if (this.state.alive && this.inventory.raw.bearers > 0) {
+          const runaway = rollBearerRunaway(this.inventory.getState(), this.rng);
+          if (runaway.triggered) {
+            this.inventory.setBearers(Math.max(0, this.inventory.raw.bearers - runaway.lostBearers));
+            this.state.inventory = this.inventory.getState();
+            this.emitAlert(runaway.message, false);
+            this.events.emit({
+              type: 'bearerRunaway',
+              lostBearers: runaway.lostBearers,
+              overloaded: runaway.overloaded,
+              message: runaway.message,
+            });
+          }
+        }
+
+        // Under-garrisoned fort revolts
+        if (this.state.alive) {
+          const revolts = tickFortRevolts(this.world, this.rng);
+          if (revolts.length > 0) {
+            for (const revolt of revolts) {
+              this.emitAlert(revolt.message, false);
+              this.journal.addEntry({
+                dateLabel: this.clock.getDateLabel(),
+                category: 'hazard',
+                title: 'FORT REVOLT',
+                detail: revolt.message,
+              });
+              this.events.emit({
+                type: 'fortRevolt',
+                settlementId: revolt.settlementId,
+                settlementName: revolt.settlementName,
+                message: revolt.message,
+              });
+            }
+            this.events.emit({ type: 'structuresChanged' });
+          }
+        }
+
+        if (outcome.lost) {
+          this.triggerReturnSummary('expedition_lost');
+          break;
         }
       }
 
-      if (outcome.lost) {
+      // Episode II / non-conquest diary deadline check
+      if (
+        this.def.actionPolicy.allowDiary &&
+        !this.def.actionPolicy.allowConquest &&
+        this.clock.getState().year > this.def.endYear &&
+        this.state.alive &&
+        !this.state.returnedToEurope
+      ) {
+        this.journal.addEntry({
+          dateLabel: this.clock.getDateLabel(),
+          category: 'hazard',
+          title: `OUT OF TIME — ${this.def.endYear}`,
+          detail: 'The expedition deadline has passed and contact with the Society is lost.',
+        });
         this.triggerReturnSummary('expedition_lost');
         break;
       }
@@ -696,6 +947,119 @@ export class ExpeditionController {
     this.events.emit({ type: 'modeChange', mode: 'ship', x: ship.x, y: ship.y });
     this.revealAroundParty();
     return { ok: true, structureId: null };
+  }
+
+  findNearbyFieldSite(maxDist = 1.8): FieldSite | null {
+    const sites = this.world.data.fieldSites;
+    if (!sites || sites.length === 0) return null;
+    let best: FieldSite | null = null;
+    let bestDist = maxDist;
+    for (const site of sites) {
+      if (site.collected) continue;
+      const dist = this.world.distanceTiles(this.state.x, this.state.y, site.x, site.y);
+      if (dist <= bestDist) {
+        best = site;
+        bestDist = dist;
+      }
+    }
+    return best;
+  }
+
+  collectNearbyFieldSite(): { ok: boolean; site?: FieldSite; message: string } {
+    const site = this.findNearbyFieldSite(1.8);
+    if (!site) {
+      return { ok: false, message: 'No field site nearby.' };
+    }
+    site.collected = true;
+    site.discovered = true;
+    this.inventory.addItem(site.item);
+    this.state.inventory = this.inventory.getState();
+    this.state.scores.special += 120;
+
+    const message = `Recovered ${site.item.name} from ${site.label}! (+120 pts)`;
+    this.journal.addEntry({
+      dateLabel: this.clock.getDateLabel(),
+      category: 'discovery',
+      title: site.label.toUpperCase(),
+      detail: message,
+      x: site.x,
+      y: site.y,
+    });
+    this.events.emit({
+      type: 'discovery',
+      payload: {
+        kind: 'landmark',
+        title: site.label.toUpperCase(),
+        detail: message,
+        x: site.x,
+        y: site.y,
+        points: 120,
+      },
+    });
+    return { ok: true, site, message };
+  }
+
+  restAtCamp(location: 'camp' | 'village' | 'port' = 'camp'): {
+    ok: boolean;
+    hpGained: number;
+    feverCured: boolean;
+    error?: string;
+    message: string;
+  } {
+    if (!this.state.health) {
+      return {
+        ok: false,
+        hpGained: 0,
+        feverCured: false,
+        error: 'Rest recovery is not active in this episode.',
+        message: 'Rest recovery is not active in this episode.',
+      };
+    }
+    const villageMood =
+      location === 'village' ? (this.findNearbySettlement(1.8)?.mood ?? 0) : undefined;
+    const res = restAndRecover(this.state.health, this.inventory, this.clock, location, {
+      villageMood,
+      rng: this.rng,
+    });
+    this.state.inventory = this.inventory.getState();
+    if (res.ok) {
+      this.lastTotalWeeks = this.clock.getState().totalWeeks;
+      this.journal.addEntry({
+        dateLabel: this.clock.getDateLabel(),
+        category: 'diary',
+        title:
+          location === 'port'
+            ? 'HARBOR INN REST'
+            : location === 'village'
+              ? 'VILLAGE RECOVERY'
+              : 'CAMP REST',
+        detail: res.message,
+        x: Math.floor(this.world.normalizeX(this.state.x)),
+        y: Math.floor(this.state.y),
+      });
+      this.emitAlert(res.message, false);
+    }
+    return res;
+  }
+
+  useMedicineKit(): { ok: boolean; message: string } {
+    if (!this.state.health) {
+      return { ok: false, message: 'Medicine recovery is not active in this episode.' };
+    }
+    const res = cureFeverWithMedicine(this.state.health, this.inventory);
+    this.state.inventory = this.inventory.getState();
+    if (res.ok) {
+      this.journal.addEntry({
+        dateLabel: this.clock.getDateLabel(),
+        category: 'diary',
+        title: 'FIELD MEDICINE',
+        detail: res.message,
+        x: Math.floor(this.world.normalizeX(this.state.x)),
+        y: Math.floor(this.state.y),
+      });
+      this.emitAlert(res.message, false);
+    }
+    return res;
   }
 
   findNearbySettlement(maxDist = 1.8): Settlement | null {
@@ -874,6 +1238,11 @@ export class ExpeditionController {
     this.state.missionsBuilt = next.missionsBuilt;
     this.state.fortsBuilt = next.fortsBuilt;
     this.state.incaEmpireClaimed = next.incaEmpireClaimed;
+    this.state.health = next.health
+      ? { ...next.health }
+      : this.isLivingstoneMode()
+        ? createInitialExplorerHealth()
+        : undefined;
 
     // Sync bulk inventory counts and discrete items losslessly
     this.state.inventory = {
@@ -891,6 +1260,7 @@ export class ExpeditionController {
     }
     this.inventory.equipItem(next.inventory.equippedItemId);
     this.state.inventory = this.inventory.getState();
+    this.markCurrentHubVisited();
   }
 
   private getRevealRadius(): number {
@@ -950,6 +1320,15 @@ export class ExpeditionController {
     }
 
     // Currently on land or canoe
+    if (this.hasItemTag('canoe')) {
+      const canCanoe =
+        toDef.category === 'river' ||
+        toTile === TerrainId.SHALLOW_WATER ||
+        toTile === TerrainId.MEDIUM_WATER;
+      if (canCanoe) {
+        return { allowed: true, nextMode: 'canoe' };
+      }
+    }
     if (toWater && toDef.passableShip) {
       const ship = this.findBoardableShip(fromX, fromY);
       if (!ship || !ship.cargo || ship.cargo.ships <= 0) {
@@ -991,12 +1370,16 @@ export class ExpeditionController {
       const normToX = Math.floor(this.world.normalizeX(targetRawX));
       const terrainId = this.world.getTerrain(normToX, targetY);
       const tDef = this.def.terrains[terrainId];
-      const delayTicks = computeStepDelay(
+      const rawDelay = computeStepDelay(
         this.state.pace,
         tDef ? tDef.moveDelay : 0,
         cdx !== 0 && cdy !== 0,
         check.nextMode,
       );
+      const delayTicks =
+        check.nextMode === 'land' && this.isBurdenedWithCanoe()
+          ? rawDelay + 2
+          : rawDelay;
       const speedMult = Math.max(1, this.clock.getState().speed);
 
       this.movingStep = true;
@@ -1205,7 +1588,30 @@ export class ExpeditionController {
           this.lastAutoEnteredSettlementId = null;
         }
 
-        // Step hazards
+        // Auto-enter Episode II colonial port / rail ticket office when stepping onto it
+        if (this.isLivingstoneMode() && !this.demoMode) {
+          const steppedHub =
+            this.world.findNearbyStructure(this.stepToX, this.stepToY, 0.9, 'PORT') ??
+            this.world.findNearbyStructure(this.stepToX, this.stepToY, 0.9, 'TICKET_OFFICE');
+          if (steppedHub) {
+            if (this.lastAutoEnteredHubId !== steppedHub.id) {
+              this.lastAutoEnteredHubId = steppedHub.id;
+              this.events.emit({
+                type: 'hubEntered',
+                structureId: steppedHub.id,
+              });
+            }
+          } else {
+            const nearAnyHub =
+              this.world.findNearbyStructure(this.stepToX, this.stepToY, 1.3, 'PORT') ??
+              this.world.findNearbyStructure(this.stepToX, this.stepToY, 1.3, 'TICKET_OFFICE');
+            if (!nearAnyHub) {
+              this.lastAutoEnteredHubId = null;
+            }
+          }
+        }
+
+        // Step hazards (Episode II uses non-lethal explorer HP & fever instead of instant death)
         const hazard = rollStepHazard(
           terrainId,
           this.state.pace,
@@ -1213,32 +1619,77 @@ export class ExpeditionController {
           this.rng,
           this.inventory.raw.men,
         );
-        if (hazard.casualties > 0 || hazard.shipLost) {
-          const actualCasualties =
-            hazard.casualties > 0 ? this.inventory.removeMen(hazard.casualties) : 0;
-          if (hazard.shipLost) {
-            this.inventory.spendShips(1);
+        if (this.isLivingstoneMode() && this.state.health) {
+          if (hazard.casualties > 0) {
+            const baseRaw =
+              terrainId === TerrainId.MOUNTAIN
+                ? 22
+                : terrainId === TerrainId.SWAMP
+                  ? 20
+                  : 18;
+            const paceBonus = this.state.pace === 3 ? 6 : this.state.pace === 2 ? 2 : 0;
+            const dmg = applyExplorerHazardDamage(
+              this.state.health,
+              baseRaw + paceBonus,
+              this.hasItemTag('medicine'),
+              terrainId,
+              this.rng,
+            );
+            this.journal.addEntry({
+              dateLabel: this.clock.getDateLabel(),
+              category: 'hazard',
+              title: dmg.contractedFever ? 'TROPICAL FEVER' : 'HAZARD',
+              detail: dmg.message,
+              x: this.stepToX,
+              y: this.stepToY,
+            });
+            this.events.emit({
+              type: 'hazard',
+              message: dmg.message,
+              x: this.stepToX,
+              y: this.stepToY,
+              casualties: this.state.health.hp <= 0 ? 1 : 0,
+            });
+            if (this.state.health.hp <= 0) {
+              this.inventory.removeMen(this.inventory.raw.men);
+              this.state.inventory = this.inventory.getState();
+              this.triggerReturnSummary('expedition_lost');
+              break;
+            }
           }
-          this.state.inventory = this.inventory.getState();
-          const message = hazard.message ?? 'Expedition suffered losses.';
-          this.journal.addEntry({
-            dateLabel: this.clock.getDateLabel(),
-            category: 'hazard',
-            title: hazard.shipLost ? 'SHIP LOST' : 'HAZARD',
-            detail: message,
-            x: this.stepToX,
-            y: this.stepToY,
-          });
-          this.events.emit({
-            type: 'hazard',
-            message,
-            x: this.stepToX,
-            y: this.stepToY,
-            casualties: actualCasualties,
-          });
-          if (this.inventory.raw.men <= 0 || (this.state.mode === 'ship' && this.inventory.raw.ships <= 0)) {
-            this.triggerReturnSummary('expedition_lost');
-            break;
+        } else {
+          const medicineSaved =
+            this.state.mode !== 'ship' &&
+            hazard.casualties > 0 &&
+            this.hasItemTag('medicine') &&
+            this.rng.chance(0.55);
+          if ((hazard.casualties > 0 && !medicineSaved) || hazard.shipLost) {
+            const actualCasualties =
+              hazard.casualties > 0 ? this.inventory.removeMen(hazard.casualties) : 0;
+            if (hazard.shipLost) {
+              this.inventory.spendShips(1);
+            }
+            this.state.inventory = this.inventory.getState();
+            const message = hazard.message ?? 'Expedition suffered losses.';
+            this.journal.addEntry({
+              dateLabel: this.clock.getDateLabel(),
+              category: 'hazard',
+              title: hazard.shipLost ? 'SHIP LOST' : 'HAZARD',
+              detail: message,
+              x: this.stepToX,
+              y: this.stepToY,
+            });
+            this.events.emit({
+              type: 'hazard',
+              message,
+              x: this.stepToX,
+              y: this.stepToY,
+              casualties: actualCasualties,
+            });
+            if (this.inventory.raw.men <= 0 || (this.state.mode === 'ship' && this.inventory.raw.ships <= 0)) {
+              this.triggerReturnSummary('expedition_lost');
+              break;
+            }
           }
         }
 
@@ -1260,37 +1711,70 @@ export class ExpeditionController {
             this.rng,
           );
           if (ambush.triggered && ambush.casualties > 0) {
-            const actual = this.inventory.removeMen(ambush.casualties);
-            this.state.inventory = this.inventory.getState();
-            this.journal.addEntry({
-              dateLabel: this.clock.getDateLabel(),
-              category: 'hazard',
-              title: 'AMBUSH',
-              detail: ambush.message,
-              x: this.stepToX,
-              y: this.stepToY,
-            });
-            this.events.emit({
-              type: 'hazard',
-              message: ambush.message,
-              x: this.stepToX,
-              y: this.stepToY,
-              casualties: actual,
-            });
-            if (this.inventory.raw.men <= 0) {
-              this.triggerReturnSummary('expedition_lost');
-              break;
+            if (this.isLivingstoneMode() && this.state.health) {
+              const dmg = applyExplorerHazardDamage(
+                this.state.health,
+                16 + this.state.pace * 3,
+                this.hasItemTag('medicine'),
+                terrainId,
+                this.rng,
+              );
+              this.journal.addEntry({
+                dateLabel: this.clock.getDateLabel(),
+                category: 'hazard',
+                title: 'AMBUSH',
+                detail: `${ambush.message} ${dmg.message}`,
+                x: this.stepToX,
+                y: this.stepToY,
+              });
+              this.events.emit({
+                type: 'hazard',
+                message: dmg.message,
+                x: this.stepToX,
+                y: this.stepToY,
+                casualties: this.state.health.hp <= 0 ? 1 : 0,
+              });
+              if (this.state.health.hp <= 0) {
+                this.inventory.removeMen(this.inventory.raw.men);
+                this.state.inventory = this.inventory.getState();
+                this.triggerReturnSummary('expedition_lost');
+                break;
+              }
+            } else {
+              const actual = this.inventory.removeMen(ambush.casualties);
+              this.state.inventory = this.inventory.getState();
+              this.journal.addEntry({
+                dateLabel: this.clock.getDateLabel(),
+                category: 'hazard',
+                title: 'AMBUSH',
+                detail: ambush.message,
+                x: this.stepToX,
+                y: this.stepToY,
+              });
+              this.events.emit({
+                type: 'hazard',
+                message: ambush.message,
+                x: this.stepToX,
+                y: this.stepToY,
+                casualties: actual,
+              });
+              if (this.inventory.raw.men <= 0) {
+                this.triggerReturnSummary('expedition_lost');
+                break;
+              }
             }
           }
         }
 
-        // Europe return check
-        const ret = checkEuropeReturn(this.world, this.state, this.def);
-        if (ret.shouldReturn) {
-          this.triggerReturnSummary('europe_return');
-          break;
-        } else if (ret.message) {
-          this.emitAlert(ret.message, true);
+        // Europe return check (conquest/Atlantic campaign only)
+        if (this.def.actionPolicy.allowConquest) {
+          const ret = checkEuropeReturn(this.world, this.state, this.def);
+          if (ret.shouldReturn) {
+            this.triggerReturnSummary('europe_return');
+            break;
+          } else if (ret.message) {
+            this.emitAlert(ret.message, true);
+          }
         }
       } else {
         this.stepProgress += remaining / Math.max(0.001, this.stepDuration);
@@ -1470,6 +1954,7 @@ export class ExpeditionController {
       difficulty?: DifficultyLevel;
       hasPubSave?: boolean;
       inEurope?: boolean;
+      livingstoneStatus?: LivingstoneExpeditionStatus | null;
     },
   ): HudSnapshot {
     const clockState = this.clock.getState();
@@ -1549,6 +2034,7 @@ export class ExpeditionController {
       fogEnabled,
       isWorldMap,
       audioMuted,
+      musicMuted: false,
       entries: this.journal.getEntries(),
       alive: this.state.alive,
       panicked: this.state.panicked,
@@ -1586,6 +2072,20 @@ export class ExpeditionController {
       isSpottingVillages: this.isSpottingVillages(campaignMeta?.difficulty ?? 'journeyman'),
       spottedVillageCount: this.getSpottedVillageIds(campaignMeta?.difficulty ?? 'journeyman').size,
       demoMode: this.demoMode,
+      episodeId: this.def.id,
+      allowConquest: this.def.actionPolicy.allowConquest,
+      allowItemInHandBarter: this.def.actionPolicy.allowItemInHandBarter,
+      allowFastTravel: this.def.actionPolicy.allowFastTravel,
+      equippedItemName: this.inventory.getEquippedItem()?.name ?? null,
+      packItemCount: this.inventory.getItemCount(),
+      burdenedWithCanoe: this.isBurdenedWithCanoe(),
+      nearbyPort:
+        this.world.findNearbyStructure(this.state.x, this.state.y, 2.2, 'PORT') ??
+        this.world.findNearbyStructure(this.state.x, this.state.y, 2.2, 'TICKET_OFFICE'),
+      nearbyCacheHut: this.world.findNearbyStructure(this.state.x, this.state.y, 1.8, 'CACHE_HUT'),
+      nearbyFieldSite: this.findNearbyFieldSite(1.8),
+      explorerHealth: this.state.health ? { ...this.state.health } : null,
+      livingstoneStatus: campaignMeta?.livingstoneStatus ?? null,
     };
   }
 }

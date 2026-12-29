@@ -223,8 +223,104 @@ export interface Structure {
   hasBeacon?: boolean;
   /** Stored cargo for SHIP, CACHE, FORT, MISSION, or CACHE_HUT structures. */
   cargo?: CargoPool;
+  /** Stored discrete items for CACHE_HUT depots (Episodes II & III). */
+  items?: InventoryItem[];
   /** Weeks an anchored SHIP has waited unattended without a nearby mission. */
   unattendedWeeks?: number;
+}
+
+export type RumorTier = 1 | 2 | 3;
+
+export interface RumorNode {
+  id: string;
+  tier: RumorTier;
+  sourceSettlementId: number;
+  targetKind: 'landmark' | 'river' | 'settlement' | 'tomb' | 'ruin';
+  targetX: number;
+  targetY: number;
+  targetLabel: string;
+  clueText: string;
+  discovered: boolean;
+}
+
+export interface FastTravelRoute {
+  fromStructureId: string;
+  toStructureId: string;
+  toLabel: string;
+  distanceTiles: number;
+  travelWeeks: number;
+  fareGold: number;
+}
+
+export interface ItemOfferResult {
+  accepted: boolean;
+  headline: string;
+  detail: string;
+  goldEarned?: number;
+  foodEarned?: number;
+  clueUnlocked?: RumorNode | null;
+  preferredHint?: string;
+  victoryRelicTurnedIn?: boolean;
+}
+
+export interface ExplorerHealthState {
+  hp: number;
+  maxHp: number;
+  hasFever: boolean;
+  feverWeeks: number;
+  restedRecently: boolean;
+}
+
+export type FieldSiteKind =
+  | 'relic_cache'
+  | 'botanical_site'
+  | 'abandoned_camp'
+  | 'ancient_cairn';
+
+export interface FieldSite {
+  id: string;
+  kind: FieldSiteKind;
+  x: number;
+  y: number;
+  label: string;
+  item: InventoryItem;
+  discovered: boolean;
+  collected: boolean;
+}
+
+export interface PendingItemNegotiation {
+  settlementId: number;
+  itemId: string;
+  itemName: string;
+  goldOffer: number;
+  foodOffer: number;
+  willUnlockClue: boolean;
+  bonusItem?: InventoryItem | null;
+  chiefQuote: string;
+}
+
+export interface LocalVillageGood {
+  id: string;
+  item: InventoryItem;
+  costGold: number;
+  sold: boolean;
+}
+
+export interface LivingstoneExpeditionStatus {
+  relicRecovered: boolean;
+  relicTurnedIn: boolean;
+  relicName: string;
+  tombDiscovered: boolean;
+  cluesFound: number;
+  totalClues: number;
+  deadlineYear: number;
+  expired: boolean;
+  victory: boolean;
+  relicsArchived: number;
+  sitesCollected: number;
+  totalSites: number;
+  health: ExplorerHealthState;
+  score: number;
 }
 
 export interface TransferContext {
@@ -286,6 +382,7 @@ export interface WorldMapData {
   rivers: RiverRecord[];
   landmarks: LandmarkRecord[];
   structures: Structure[];
+  fieldSites?: FieldSite[];
   sourceLabel: string;
   seed?: string;
 }
@@ -370,6 +467,7 @@ export interface ExpeditionState {
   missionsBuilt: number;
   fortsBuilt: number;
   incaEmpireClaimed: boolean;
+  health?: ExplorerHealthState;
 }
 
 export interface ActionPolicy {
@@ -487,6 +585,8 @@ export interface WaterfrontState {
   buildings: WaterfrontBuilding[];
   nearbyBuilding: WaterfrontBuildingId | null;
   enteredBuilding: WaterfrontBuildingId | null;
+  theme?: 'seville' | 'zanzibar';
+  portName?: string;
 }
 
 export type EngineEvent =
@@ -512,6 +612,7 @@ export type EngineEvent =
   | { type: 'bearerRunaway'; lostBearers: number; overloaded: boolean; message: string }
   | { type: 'fortRevolt'; settlementId: number; settlementName: string; message: string }
   | { type: 'villageBump'; settlementId: number; alarm: number; message: string }
+  | { type: 'hubEntered'; structureId: string }
   | {
       type: 'villageCombatHit';
       settlementId: number;
@@ -615,6 +716,16 @@ export interface SaveSnapshotV1 {
   expedition: ExpeditionState;
   campaign: CampaignState;
   journal: ClueEntry[];
+  fieldSitesDelta?: Array<{ id: string; discovered: boolean; collected: boolean }>;
+  discoveredRumorIds?: string[];
+  livingstoneMeta?: {
+    relicRecovered: boolean;
+    relicTurnedIn: boolean;
+    relicsArchived: number;
+    tombDiscovered: boolean;
+    victory: boolean;
+    expired: boolean;
+  };
 }
 
 export interface InputCommand {
@@ -685,6 +796,7 @@ export interface HudSnapshot {
   fogEnabled: boolean;
   isWorldMap: boolean;
   audioMuted: boolean;
+  musicMuted: boolean;
   entries: ClueEntry[];
   alive: boolean;
   panicked: boolean;
@@ -718,4 +830,16 @@ export interface HudSnapshot {
   isSpottingVillages: boolean;
   spottedVillageCount: number;
   demoMode: boolean;
+  episodeId: string;
+  allowConquest: boolean;
+  allowItemInHandBarter: boolean;
+  allowFastTravel: boolean;
+  equippedItemName: string | null;
+  packItemCount: number;
+  burdenedWithCanoe: boolean;
+  nearbyPort: Structure | null;
+  nearbyCacheHut: Structure | null;
+  nearbyFieldSite: FieldSite | null;
+  explorerHealth: ExplorerHealthState | null;
+  livingstoneStatus: LivingstoneExpeditionStatus | null;
 }

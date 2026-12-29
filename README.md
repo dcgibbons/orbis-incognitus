@@ -7,7 +7,7 @@ A stylized 3D tabletop exploration anthology built with **TypeScript**, **Three.
 | Episode | Title | Era | Status |
 | :---: | :--- | :--- | :---: |
 | **I** | **Columbus** | 1492–1540 | **Playable** |
-| **II** | **Livingstone** | 1890–1895 | Coming Soon |
+| **II** | **Livingstone** | 1890–1895 | **Playable** |
 | **III** | **Before the Ice** | c. 12,000 BCE | Coming Soon |
 
 ## Features (Episode I: Columbus)
@@ -17,6 +17,13 @@ A stylized 3D tabletop exploration anthology built with **TypeScript**, **Three.
 - **3D Tabletop Overworld** — seamless zoom from angled low-poly relief diorama to full parchment world chart, seasonal foliage, fog-of-war, hidden-village spotting on `Journeyman`/`Master`, rivers, gold mines, and landmarks.
 - **Logistics & Encounters** — provisions, tropical spoilage, polar barriers, mountain/swamp pace hazards, storms, unattended-ship desertion, bearer runaways, fort revolts, atomic cargo/cache transfers, and walkable `28×22` village courtyards with diplomacy, barter, combat, missions, and forts.
 - **Static & Self-Contained** — runs 100% client-side with `localStorage` Pub saves and portable `.json` export/import.
+
+## Features (Episode II: Livingstone)
+
+- **Explorer Pack & Hand Slot (`I`)** — carry discrete items (`Folding Canoe`, `Brass Sextant`, `Field Medicine Kit`, trade gifts, specimens, relics), hold one item in hand for contextual village barter or Port turn-ins, and stash heavy gear inside buildable **Cache Huts**.
+- **Canoe Navigation & Portage** — paddle smoothly along interior rivers and coastal shallows while carrying a `Folding Canoe`, with portage encumbrance on land when short on bearers.
+- **3-Tier Rumor Graph & Compass Bearings (`B`)** — trade preferred items to elders to unlock multi-hop clues pointing to the **Hidden Royal Tomb**, then recover the **Golden Scepter of the Rift** before `1895`.
+- **Ports & Ticket Offices (`P`)** — 5 coastal Ports and river depots offering equipment, provisions, bearers, Society relic bounties, steamer/rail fast travel, and `localStorage`/`.json` saves.
 
 ## Development
 

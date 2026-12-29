@@ -802,6 +802,36 @@ describe('ExpeditionController 3D parity features', () => {
     expect(ctrl.state.autopilot).toBe(false);
   });
 
+  it('recovers and re-targets when demo autopilot is stuck on blocked terrain', () => {
+    const world = makeWorld({ width: 32, height: 32, waterRight: true });
+    // Surround a small pocket of ocean with mountains so the ship gets blocked
+    for (let y = 14; y <= 18; y++) {
+      for (let x = 18; x <= 22; x++) {
+        if (x === 20 && y === 16) {
+          world.setTerrain(x, y, TerrainId.DEEP_WATER);
+        } else {
+          world.setTerrain(x, y, TerrainId.MOUNTAIN);
+        }
+      }
+    }
+    const events = new EventBus<EngineEvent>();
+    const journal = new ClueJournal();
+    const clock = new SimulationClock(1492, 1540);
+    const def = { ...COLUMBUS_DEF, homePortCoords: { x: 20, y: 16 } };
+    const ctrl = new ExpeditionController(world, def, events, journal, clock, new SeededRng('demo-stuck'));
+
+    ctrl.setDemoMode(true);
+    ctrl.setWaypoint(10, 16);
+    expect(ctrl.state.targetX).toBe(10);
+
+    // After ~2.8s stuck on tile (20, 16), autopilot clears the stalled waypoint and re-targets
+    for (let i = 0; i < 30; i++) {
+      ctrl.stepDemoAutopilot(0.1);
+    }
+    expect(ctrl.isDemoMode()).toBe(true);
+    expect(ctrl.state.targetX).not.toBe(10);
+  });
+
   it('starts a new campaign on the Seville Waterfront with initial treasury', () => {
     const world = makeWorld({ width: 64, height: 64, waterRight: true });
     const events = new EventBus<EngineEvent>();

@@ -12,6 +12,7 @@ export interface InputCallbacks {
   onEnterVillage?: () => void;
   onAskBearers?: () => void;
   onOpenEurope?: () => void;
+  onOpenPack?: () => void;
   onStrike?: () => void;
   shouldInterceptSpace?: () => boolean;
   onEscape?: () => void;
@@ -210,6 +211,9 @@ export class InputController {
         break;
       case 'KeyP':
         this.callbacks.onOpenEurope?.();
+        break;
+      case 'KeyI':
+        this.callbacks.onOpenPack?.();
         break;
       case 'BracketLeft':
         this.stepSpeed(-1);

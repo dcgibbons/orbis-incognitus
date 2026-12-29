@@ -7,6 +7,7 @@ export interface HudCallbacks {
   onToggleFog(): void;
   onMonthChange(month: number): void;
   onToggleAudio(): void;
+  onToggleMusic?(): void;
   onSwitchWorld(mode: 'historical' | 'procedural', seed: string): void;
   onResetCamera(): void;
   onOpenTransfer?(): void;
@@ -16,6 +17,14 @@ export interface HudCallbacks {
   onOpenEurope?(): void;
   onWalkWaterfront?(): void;
   onStopDemo?(): void;
+  onOpenPack?(): void;
+  onTakeBearings?(): void;
+  onOpenPort?(): void;
+  onOpenTitleMenu?(): void;
+  onDiaryEntryClick?(x: number, y: number, title: string): void;
+  onCollectFieldSite?(): void;
+  onRestCamp?(): void;
+  onUseMedicine?(): void;
 }
 
 const MONTH_ABBR = [
@@ -136,6 +145,7 @@ export class HudController {
   private readonly diaryBtn: HTMLButtonElement;
   private readonly diaryCountBadge: HTMLElement;
   private readonly audioBtn: HTMLButtonElement;
+  private readonly musicBtn: HTMLButtonElement;
   private readonly monthLabelEl: HTMLElement;
   private readonly monthSlider: HTMLInputElement;
   private readonly worldHistBtn: HTMLButtonElement;
@@ -144,11 +154,18 @@ export class HudController {
   private readonly generateBtn: HTMLButtonElement;
   private readonly hubBtn: HTMLButtonElement;
   private readonly waterfrontBtn: HTMLButtonElement;
+  private readonly episodesBtn: HTMLButtonElement;
+  private readonly packBtn: HTMLButtonElement;
+  private readonly bearingsBtn: HTMLButtonElement;
   private readonly transferBtn: HTMLButtonElement;
   private readonly boardShipBtn: HTMLButtonElement;
   private readonly encounterRow: HTMLElement;
   private readonly enterVillageBtn: HTMLButtonElement;
   private readonly askBearersBtn: HTMLButtonElement;
+  private readonly fieldRow: HTMLElement;
+  private readonly collectSiteBtn: HTMLButtonElement;
+  private readonly restCampBtn: HTMLButtonElement;
+  private readonly useMedicineBtn: HTMLButtonElement;
 
   // Bottom-left ledger refs
   private readonly statShipsEl: HTMLElement;
@@ -163,6 +180,11 @@ export class HudController {
   private readonly panickedChipEl: HTMLElement;
   private readonly shipChipEl: HTMLElement;
   private readonly missionChipEl: HTMLElement;
+  private readonly handChipEl: HTMLElement;
+  private readonly canoeChipEl: HTMLElement;
+  private readonly relicChipEl: HTMLElement;
+  private readonly healthChipEl: HTMLElement;
+  private readonly feverChipEl: HTMLElement;
   private readonly discoverCountsEl: HTMLElement;
   private readonly nearestDotEl: HTMLElement;
   private readonly nearestLabelEl: HTMLElement;
@@ -183,6 +205,7 @@ export class HudController {
   private activeWorldMode: 'historical' | 'procedural' = 'historical';
   private monthDragging = false;
   private lastAudioMuted: boolean | null = null;
+  private lastMusicMuted: boolean | null = null;
   private lastEntriesSignature = '';
   private seedInitialized = false;
 
@@ -289,7 +312,21 @@ export class HudController {
     this.audioBtn.setAttribute('aria-label', 'Toggle audio');
     this.audioBtn.addEventListener('click', () => this.callbacks.onToggleAudio());
 
-    quickRow.append(this.mapBtn, this.fogBtn, this.diaryBtn, centerBtn, this.audioBtn);
+    this.musicBtn = createEl('button', 'hud-btn hud-btn-icon hud-btn-music', '♪');
+    this.musicBtn.type = 'button';
+    this.musicBtn.title = 'Mute music';
+    this.musicBtn.setAttribute('aria-label', 'Toggle music');
+    this.musicBtn.setAttribute('aria-pressed', 'false');
+    this.musicBtn.addEventListener('click', () => this.callbacks.onToggleMusic?.());
+
+    quickRow.append(
+      this.mapBtn,
+      this.fogBtn,
+      this.diaryBtn,
+      centerBtn,
+      this.audioBtn,
+      this.musicBtn,
+    );
 
     const hubRow = createEl('div', 'hud-tool-row hud-tool-actions');
     this.hubBtn = createEl('button', 'hud-btn hud-btn-action hud-btn-hub', 'Hub / Pub (P)');
@@ -301,9 +338,25 @@ export class HudController {
     this.waterfrontBtn.hidden = true;
     this.waterfrontBtn.title = 'Step onto the walkable Seville quay';
     this.waterfrontBtn.addEventListener('click', () => this.callbacks.onWalkWaterfront?.());
-    hubRow.append(this.hubBtn, this.waterfrontBtn);
+    this.episodesBtn = createEl('button', 'hud-btn hud-btn-action', 'Episodes');
+    this.episodesBtn.type = 'button';
+    this.episodesBtn.title = 'Return to the Orbis Incognitus title & episode menu';
+    this.episodesBtn.addEventListener('click', () => this.callbacks.onOpenTitleMenu?.());
+    hubRow.append(this.hubBtn, this.waterfrontBtn, this.episodesBtn);
 
     const actionRow = createEl('div', 'hud-tool-row hud-tool-actions');
+    this.packBtn = createEl('button', 'hud-btn hud-btn-action', 'Pack (I)');
+    this.packBtn.type = 'button';
+    this.packBtn.hidden = true;
+    this.packBtn.title = 'Open Explorer Pack, Hand slot & Cache Hut (I)';
+    this.packBtn.addEventListener('click', () => this.callbacks.onOpenPack?.());
+
+    this.bearingsBtn = createEl('button', 'hud-btn hud-btn-action', 'Bearings (B)');
+    this.bearingsBtn.type = 'button';
+    this.bearingsBtn.hidden = true;
+    this.bearingsBtn.title = 'Take compass bearings to nearest station & clue (B)';
+    this.bearingsBtn.addEventListener('click', () => this.callbacks.onTakeBearings?.());
+
     this.transferBtn = createEl('button', 'hud-btn hud-btn-action', 'Transfer (T)');
     this.transferBtn.type = 'button';
     this.transferBtn.disabled = true;
@@ -317,7 +370,7 @@ export class HudController {
     this.boardShipBtn.title = 'Re-embark on moored ship (B)';
     this.boardShipBtn.addEventListener('click', () => this.callbacks.onBoardShip?.());
 
-    actionRow.append(this.transferBtn, this.boardShipBtn);
+    actionRow.append(this.packBtn, this.bearingsBtn, this.transferBtn, this.boardShipBtn);
 
     this.encounterRow = createEl('div', 'hud-tool-row hud-tool-actions');
     this.encounterRow.hidden = true;
@@ -337,6 +390,28 @@ export class HudController {
     this.askBearersBtn.addEventListener('click', () => this.callbacks.onAskBearers?.());
 
     this.encounterRow.append(this.enterVillageBtn, this.askBearersBtn);
+
+    this.fieldRow = createEl('div', 'hud-tool-row hud-tool-actions hud-field-row');
+    this.fieldRow.hidden = true;
+
+    this.restCampBtn = createEl('button', 'hud-btn hud-btn-action', 'Rest Camp');
+    this.restCampBtn.type = 'button';
+    this.restCampBtn.title = 'Make camp to recover health';
+    this.restCampBtn.addEventListener('click', () => this.callbacks.onRestCamp?.());
+
+    this.useMedicineBtn = createEl('button', 'hud-btn hud-btn-action hud-btn--warn', 'Use Medicine');
+    this.useMedicineBtn.type = 'button';
+    this.useMedicineBtn.hidden = true;
+    this.useMedicineBtn.title = 'Use medicine to treat fever or restore health';
+    this.useMedicineBtn.addEventListener('click', () => this.callbacks.onUseMedicine?.());
+
+    this.collectSiteBtn = createEl('button', 'hud-btn hud-btn-action hud-btn--accent', 'Collect Site');
+    this.collectSiteBtn.type = 'button';
+    this.collectSiteBtn.hidden = true;
+    this.collectSiteBtn.title = 'Inspect and collect nearby field site';
+    this.collectSiteBtn.addEventListener('click', () => this.callbacks.onCollectFieldSite?.());
+
+    this.fieldRow.append(this.restCampBtn, this.useMedicineBtn, this.collectSiteBtn);
 
     // Month seasonal latitude slider
     const monthRow = createEl('div', 'hud-tool-subrow');
@@ -403,7 +478,15 @@ export class HudController {
     seedRow.append(this.seedInput, this.generateBtn);
 
     worldRow.append(worldToggle, seedRow);
-    toolsCard.append(quickRow, hubRow, actionRow, this.encounterRow, monthRow, worldRow);
+    toolsCard.append(
+      quickRow,
+      hubRow,
+      actionRow,
+      this.encounterRow,
+      this.fieldRow,
+      monthRow,
+      worldRow,
+    );
 
     // --- 3. Bottom-Left Compact Ledger Card ---
     const ledger = createEl('section', 'hud-ledger hud-panel');
@@ -429,7 +512,30 @@ export class HudController {
     this.shipChipEl.hidden = true;
     this.missionChipEl = createEl('span', 'hud-chip hud-chip--safe', '🛡 Mission protected');
     this.missionChipEl.hidden = true;
-    this.statusChipsEl.append(this.panickedChipEl, this.shipChipEl, this.missionChipEl);
+    this.handChipEl = createEl('span', 'hud-chip hud-chip--hand', '');
+    this.handChipEl.hidden = true;
+    this.canoeChipEl = createEl('span', 'hud-chip hud-chip--warn hud-chip--canoe', 'Burdened (Canoe)');
+    this.canoeChipEl.hidden = true;
+    this.relicChipEl = createEl(
+      'span',
+      'hud-chip hud-chip--relic',
+      '♛ Relic Recovered — Return to Port!',
+    );
+    this.relicChipEl.hidden = true;
+    this.healthChipEl = createEl('span', 'hud-chip hud-chip--health hud-mono', 'HP 100/100');
+    this.healthChipEl.hidden = true;
+    this.feverChipEl = createEl('span', 'hud-chip hud-chip--fever', 'FEVER');
+    this.feverChipEl.hidden = true;
+    this.statusChipsEl.append(
+      this.panickedChipEl,
+      this.shipChipEl,
+      this.missionChipEl,
+      this.healthChipEl,
+      this.feverChipEl,
+      this.handChipEl,
+      this.canoeChipEl,
+      this.relicChipEl,
+    );
 
     const ledgerRule = createEl('div', 'hud-brass-rule');
     this.discoverCountsEl = createEl(
@@ -548,6 +654,11 @@ export class HudController {
       this.lastAudioMuted = snapshot.audioMuted;
     }
 
+    if (this.lastMusicMuted !== snapshot.musicMuted) {
+      this.updateMusicBtn(snapshot.musicMuted);
+      this.lastMusicMuted = snapshot.musicMuted;
+    }
+
     const inferredProc = /seed|procedural|new world/i.test(snapshot.sourceLabel);
     if (!this.seedInitialized) {
       this.seedInitialized = true;
@@ -572,9 +683,64 @@ export class HudController {
     this.statLoadCell.classList.toggle('hud-stat--danger', loadOver);
     this.statLoadCell.classList.toggle('hud-stat--warn', loadWarn);
 
-    this.transferBtn.disabled = !snapshot.canOpenTransfer;
-    this.boardShipBtn.hidden = !snapshot.canBoardShip;
-    this.boardShipBtn.disabled = !snapshot.canBoardShip;
+    const isEp2 = snapshot.allowItemInHandBarter;
+    this.hubBtn.textContent = isEp2
+      ? snapshot.nearbyPort
+        ? `Port: ${snapshot.nearbyPort.label} (P)`
+        : 'Society Log (P)'
+      : 'Hub / Pub (P)';
+    this.packBtn.hidden = !isEp2;
+    this.bearingsBtn.hidden = !isEp2;
+    this.transferBtn.textContent = isEp2 ? 'Cache Hut (T)' : 'Transfer (T)';
+    this.transferBtn.disabled = isEp2 ? false : !snapshot.canOpenTransfer;
+    this.boardShipBtn.hidden = isEp2 || !snapshot.canBoardShip;
+    this.boardShipBtn.disabled = isEp2 || !snapshot.canBoardShip;
+
+    if (isEp2 && snapshot.equippedItemName) {
+      this.handChipEl.textContent = `Hand: ${snapshot.equippedItemName}`;
+      this.handChipEl.hidden = false;
+    } else {
+      this.handChipEl.hidden = true;
+    }
+    this.canoeChipEl.hidden = !snapshot.burdenedWithCanoe;
+    const showRelic = Boolean(
+      snapshot.livingstoneStatus?.relicRecovered && !snapshot.livingstoneStatus.relicTurnedIn,
+    );
+    this.relicChipEl.hidden = !showRelic;
+
+    const health = isEp2
+      ? (snapshot.explorerHealth ?? snapshot.livingstoneStatus?.health ?? null)
+      : null;
+    if (health) {
+      const hp = Math.max(0, Math.round(health.hp));
+      const maxHp = Math.max(1, Math.round(health.maxHp));
+      this.healthChipEl.textContent = `HP ${hp}/${maxHp}`;
+      this.healthChipEl.classList.toggle('is-danger', hp <= 35);
+      this.healthChipEl.classList.toggle('is-warn', hp > 35 && hp < 70);
+      this.healthChipEl.hidden = false;
+      this.feverChipEl.hidden = !health.hasFever;
+    } else {
+      this.healthChipEl.hidden = true;
+      this.feverChipEl.hidden = true;
+    }
+
+    if (isEp2) {
+      const showMed = Boolean(health && (health.hasFever || health.hp < 90));
+      this.useMedicineBtn.hidden = !showMed;
+      this.restCampBtn.hidden = false;
+
+      if (snapshot.nearbyFieldSite) {
+        this.collectSiteBtn.textContent = `Collect: ${snapshot.nearbyFieldSite.label}`;
+        this.collectSiteBtn.hidden = false;
+      } else {
+        this.collectSiteBtn.hidden = true;
+      }
+      this.fieldRow.hidden = false;
+    } else {
+      this.fieldRow.hidden = true;
+      this.useMedicineBtn.hidden = true;
+      this.collectSiteBtn.hidden = true;
+    }
 
     this.enterVillageBtn.hidden = !snapshot.canEnterVillage;
     this.enterVillageBtn.disabled = !snapshot.canEnterVillage;
@@ -611,7 +777,14 @@ export class HudController {
       this.missionChipEl.hidden = true;
     }
 
-    this.statusChipsEl.hidden = !showPanicked && !anchored;
+    this.statusChipsEl.hidden =
+      !showPanicked &&
+      !anchored &&
+      this.healthChipEl.hidden &&
+      this.feverChipEl.hidden &&
+      this.handChipEl.hidden &&
+      this.canoeChipEl.hidden &&
+      this.relicChipEl.hidden;
 
     const d = snapshot.discoveredCounts;
     this.discoverCountsEl.textContent =
@@ -712,6 +885,12 @@ export class HudController {
     this.audioBtn.title = muted ? 'Unmute audio' : 'Mute audio';
   }
 
+  private updateMusicBtn(muted: boolean): void {
+    this.musicBtn.classList.toggle('is-muted', muted);
+    this.musicBtn.setAttribute('aria-pressed', String(muted));
+    this.musicBtn.title = muted ? 'Unmute music' : 'Mute music';
+  }
+
   private setWorldModeUi(mode: 'historical' | 'procedural'): void {
     this.activeWorldMode = mode;
     this.worldHistBtn.classList.toggle('is-active', mode === 'historical');
@@ -746,8 +925,24 @@ export class HudController {
         const date = createEl('span', 'hud-mono hud-clue-date', entry.dateLabel);
         meta.append(badge, date);
 
-        if (entry.x !== undefined && entry.y !== undefined) {
-          const coords = createEl('span', 'hud-mono hud-clue-coords', `(${Math.round(entry.x)}, ${Math.round(entry.y)})`);
+        const hasCoords = entry.x !== undefined && entry.y !== undefined;
+        if (hasCoords) {
+          const ex = entry.x!;
+          const ey = entry.y!;
+          card.classList.add('is-clickable');
+          card.title = 'Click to set course';
+          card.setAttribute('role', 'button');
+          card.tabIndex = 0;
+          const activate = () => this.callbacks.onDiaryEntryClick?.(ex, ey, entry.title);
+          card.addEventListener('click', activate);
+          card.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              activate();
+            }
+          });
+
+          const coords = createEl('span', 'hud-mono hud-clue-coords', `(${Math.round(ex)}, ${Math.round(ey)})`);
           meta.appendChild(coords);
         }
 

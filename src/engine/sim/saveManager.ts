@@ -5,7 +5,7 @@
  * Boundary: zero Three.js or DOM imports.
  */
 
-import type { SaveSnapshotV1, Structure } from '../types.ts';
+import type { RumorNode, SaveSnapshotV1, Structure } from '../types.ts';
 import type { WorldMap } from '../world/worldMap.ts';
 import type { CampaignController } from './campaign.ts';
 import type { SimulationClock } from './clock.ts';
@@ -29,6 +29,8 @@ export interface CreateSaveArgs {
   campaign: CampaignController;
   journal: ClueJournal;
   savedAtIso?: string;
+  rumorGraph?: readonly RumorNode[];
+  livingstoneMeta?: SaveSnapshotV1['livingstoneMeta'];
 }
 
 export interface ApplySaveArgs {
@@ -37,6 +39,7 @@ export interface ApplySaveArgs {
   expedition: ExpeditionController;
   campaign: CampaignController;
   journal: ClueJournal;
+  rumorGraph?: RumorNode[];
 }
 
 function resolveStorage(storage?: StorageLike): StorageLike | null {
@@ -53,6 +56,7 @@ function cloneStructure(s: Structure): Structure {
   return {
     ...s,
     cargo: s.cargo ? { ...s.cargo } : undefined,
+    items: s.items ? s.items.map((item) => ({ ...item, tags: [...item.tags] })) : undefined,
   };
 }
 
@@ -160,6 +164,19 @@ export function createSaveSnapshot(args: CreateSaveArgs): SaveSnapshotV1 {
     if (lm.discovered) discoveredLandmarkIds.push(lm.id);
   }
 
+  const fieldSitesDelta =
+    world.data.fieldSites && world.data.fieldSites.length > 0
+      ? world.data.fieldSites.map((s) => ({
+          id: s.id,
+          discovered: s.discovered,
+          collected: s.collected,
+        }))
+      : undefined;
+
+  const discoveredRumorIds = args.rumorGraph
+    ? args.rumorGraph.filter((n) => n.discovered).map((n) => n.id)
+    : undefined;
+
   return {
     version: 1,
     savedAtIso: args.savedAtIso ?? new Date().toISOString(),
@@ -185,6 +202,9 @@ export function createSaveSnapshot(args: CreateSaveArgs): SaveSnapshotV1 {
     },
     campaign: campaign.getState(),
     journal: journal.getEntries(),
+    ...(fieldSitesDelta ? { fieldSitesDelta } : {}),
+    ...(discoveredRumorIds ? { discoveredRumorIds } : {}),
+    ...(args.livingstoneMeta ? { livingstoneMeta: { ...args.livingstoneMeta } } : {}),
   };
 }
 
@@ -272,6 +292,24 @@ export function applySaveSnapshot(
   // Restore placed structures
   args.world.data.structures = snapshot.structures.map(cloneStructure);
 
+  // Restore Episode II field sites (discovered/collected flags)
+  if (args.world.data.fieldSites && args.world.data.fieldSites.length > 0) {
+    const siteMap = new Map((snapshot.fieldSitesDelta ?? []).map((d) => [d.id, d]));
+    for (const s of args.world.data.fieldSites) {
+      const rec = siteMap.get(s.id);
+      s.discovered = rec ? Boolean(rec.discovered) : false;
+      s.collected = rec ? Boolean(rec.collected) : false;
+    }
+  }
+
+  // Restore Episode II rumor graph discoveries
+  if (args.rumorGraph) {
+    const rumorSet = new Set(snapshot.discoveredRumorIds ?? []);
+    for (const n of args.rumorGraph) {
+      n.discovered = rumorSet.has(n.id);
+    }
+  }
+
   // Restore clock, expedition, explored macro-tiles, campaign, journal
   args.clock.setState(snapshot.clock);
   args.expedition.setExploredMacroTiles(snapshot.exploredMacroTiles);
@@ -347,22 +385,26 @@ export function parseSaveJson(
 export function savePubQuest(
   snapshot: SaveSnapshotV1,
   storage?: StorageLike,
+  storageKey = PUB_SAVE_KEY,
 ): boolean {
   const store = resolveStorage(storage);
   if (!store) return false;
   try {
-    store.setItem(PUB_SAVE_KEY, serializeSaveJson(snapshot));
+    store.setItem(storageKey, serializeSaveJson(snapshot));
     return true;
   } catch {
     return false;
   }
 }
 
-export function loadPubQuest(storage?: StorageLike): SaveSnapshotV1 | null {
+export function loadPubQuest(
+  storage?: StorageLike,
+  storageKey = PUB_SAVE_KEY,
+): SaveSnapshotV1 | null {
   const store = resolveStorage(storage);
   if (!store) return null;
   try {
-    const raw = store.getItem(PUB_SAVE_KEY);
+    const raw = store.getItem(storageKey);
     if (!raw) return null;
     const parsed = parseSaveJson(raw);
     return parsed.ok ? parsed.snapshot : null;
@@ -371,20 +413,23 @@ export function loadPubQuest(storage?: StorageLike): SaveSnapshotV1 | null {
   }
 }
 
-export function hasPubQuest(storage?: StorageLike): boolean {
-  return getPubSaveTimestamp(storage) !== null;
+export function hasPubQuest(storage?: StorageLike, storageKey = PUB_SAVE_KEY): boolean {
+  return getPubSaveTimestamp(storage, storageKey) !== null;
 }
 
-export function getPubSaveTimestamp(storage?: StorageLike): string | null {
-  const snap = loadPubQuest(storage);
+export function getPubSaveTimestamp(
+  storage?: StorageLike,
+  storageKey = PUB_SAVE_KEY,
+): string | null {
+  const snap = loadPubQuest(storage, storageKey);
   return snap ? snap.savedAtIso : null;
 }
 
-export function clearPubQuest(storage?: StorageLike): void {
+export function clearPubQuest(storage?: StorageLike, storageKey = PUB_SAVE_KEY): void {
   const store = resolveStorage(storage);
   if (!store) return;
   try {
-    store.removeItem(PUB_SAVE_KEY);
+    store.removeItem(storageKey);
   } catch {
     // ignore storage errors
   }

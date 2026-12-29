@@ -4,11 +4,23 @@ import { AudioSynth } from './engine/audio/synth.ts';
 import { EventBus } from './engine/core/events.ts';
 import { SeededRng } from './engine/core/rng.ts';
 import { DioramaRenderer } from './engine/render/dioramaRenderer.ts';
+import {
+  acceptItemOffer,
+  buyVillageLocalGood,
+  evaluatePortSale,
+  getVillageLocalGoods,
+  proposeItemOffer,
+} from './engine/sim/barterItems.ts';
+import { buildOrFindCacheHut, retrieveItemFromCacheHut, stashItemInCacheHut } from './engine/sim/cacheHut.ts';
 import { CampaignController } from './engine/sim/campaign.ts';
 import { SimulationClock } from './engine/sim/clock.ts';
 import { ExpeditionController } from './engine/sim/expedition.ts';
+import { executeFastTravel, getFastTravelRoutes } from './engine/sim/fastTravel.ts';
 import { ClueJournal } from './engine/sim/journal.ts';
+import { createInitialExplorerHealth, restAndRecover } from './engine/sim/livingstoneHealth.ts';
+import { buildRumorGraph, countDiscoveredRumors, querySettlementRumor } from './engine/sim/rumorGraph.ts';
 import {
+  PUB_SAVE_KEY,
   applySaveSnapshot,
   createSaveSnapshot,
   getPubSaveTimestamp,
@@ -23,18 +35,28 @@ import {
   EuropeWaterfrontController,
   VillageSceneController,
 } from './engine/sim/villageScene.ts';
-import type {
-  ActiveSceneMode,
-  ClockSpeed,
-  DifficultyLevel,
-  EngineEvent,
-  PaceMode,
-  WaterfrontBuildingId,
+import {
+  CultureId,
+  TerrainId,
+  type ActiveSceneMode,
+  type ClockSpeed,
+  type DifficultyLevel,
+  type EngineEvent,
+  type GameDefinition,
+  type LivingstoneExpeditionStatus,
+  type PaceMode,
+  type PendingItemNegotiation,
+  type RumorNode,
+  type Structure,
+  type WaterfrontBuildingId,
 } from './engine/types.ts';
 import { EncounterModal } from './engine/ui/encounterModal.ts';
 import { EuropeModal, type EuropeTab } from './engine/ui/europeModal.ts';
+import { ExpeditionEndModal } from './engine/ui/expeditionEndModal.ts';
 import { HudController } from './engine/ui/hud.ts';
 import { InputController } from './engine/ui/input.ts';
+import { PackModal } from './engine/ui/packModal.ts';
+import { PortModal } from './engine/ui/portModal.ts';
 import { ReturnModal } from './engine/ui/returnModal.ts';
 import { TitleScreen } from './engine/ui/titleScreen.ts';
 import { TransferModal } from './engine/ui/transferModal.ts';
@@ -43,6 +65,19 @@ import { WaterfrontBar } from './engine/ui/waterfrontBar.ts';
 import { WorldMap } from './engine/world/worldMap.ts';
 import { COLUMBUS_DEF } from './episodes/columbus/definition.ts';
 import { loadColumbusWorld } from './episodes/columbus/worldLoader.ts';
+import type { EpisodeId } from './episodes/index.ts';
+import {
+  LIVINGSTONE_DEF,
+  LIVINGSTONE_SHOP_CATALOG,
+  ROYAL_TOMB_RELIC,
+} from './episodes/livingstone/definition.ts';
+import { loadLivingstoneWorld } from './episodes/livingstone/worldLoader.ts';
+
+const LIVINGSTONE_SAVE_KEY = 'orbis.livingstone.save.v1';
+
+function saveKeyForEpisode(epId: EpisodeId): string {
+  return epId === 'livingstone' ? LIVINGSTONE_SAVE_KEY : PUB_SAVE_KEY;
+}
 
 async function bootstrap(): Promise<void> {
   const app = document.getElementById('app');
@@ -70,6 +105,7 @@ async function bootstrap(): Promise<void> {
     },
   );
   const audio = new AudioSynth();
+  audio.attachGlobalUnlock();
 
   let fogEnabled = true;
   let lastIsWorldMap = false;
@@ -84,9 +120,14 @@ async function bootstrap(): Promise<void> {
   });
 
   // Load curated Western Sea (1492) procedural chart
+  let activeEpisodeId: EpisodeId = 'columbus';
+  let activeDef: GameDefinition = COLUMBUS_DEF;
+  let rumorGraph: RumorNode[] = [];
+  let livingstoneStatus: LivingstoneExpeditionStatus | null = null;
+
   const initialWorldData = await loadColumbusWorld({ mode: 'historical' });
   let world = new WorldMap(initialWorldData);
-  const expedition = new ExpeditionController(world, COLUMBUS_DEF, events, journal, clock);
+  let expedition = new ExpeditionController(world, COLUMBUS_DEF, events, journal, clock);
   campaign.startNewCampaignInEurope(
     expedition.state,
     expedition.inventory,
@@ -132,6 +173,9 @@ async function bootstrap(): Promise<void> {
   let returnModal: ReturnModal;
   let encounterModal: EncounterModal;
   let europeModal: EuropeModal;
+  let packModal: PackModal;
+  let portModal: PortModal;
+  let expeditionEndModal: ExpeditionEndModal;
   let titleScreen: TitleScreen;
   let villageBar: VillageBar;
   let waterfrontBar: WaterfrontBar;
@@ -141,11 +185,19 @@ async function bootstrap(): Promise<void> {
 
   let sceneMode: ActiveSceneMode = 'europe';
   let activeVillage: VillageSceneController | null = null;
+  let pendingNegotiation: PendingItemNegotiation | null = null;
   let interiorElapsed = 0;
   let lastEuropeBuilding: WaterfrontBuildingId | null = 'palace';
   let lastVillageHudPush = 0;
   let villageRngSeq = 1;
-  const waterfront = new EuropeWaterfrontController();
+  let observerVillagePhase: 'approach' | 'interact' | 'exit' | null = null;
+  let observerVillageTimer = 0;
+  let observerEuropeTimer = 0;
+  let interiorStepDist = 0;
+  const waterfront = new EuropeWaterfrontController('seville', 'Seville Quay');
+  let colonialPort: EuropeWaterfrontController | null = null;
+  const getActiveWaterfront = (): EuropeWaterfrontController =>
+    activeEpisodeId === 'livingstone' && colonialPort ? colonialPort : waterfront;
   waterfront.resetAtBuilding('palace');
   renderer.setSceneMode('europe');
   renderer.updateWaterfrontScene(waterfront.state, 0);
@@ -155,10 +207,26 @@ async function bootstrap(): Promise<void> {
     transferModal.isOpen() ||
     returnModal.isOpen() ||
     encounterModal.isOpen() ||
-    europeModal.isOpen();
+    europeModal.isOpen() ||
+    packModal.isOpen() ||
+    portModal.isOpen() ||
+    expeditionEndModal.isOpen();
+
+  const syncMusicMode = (): void => {
+    if (titleScreen?.isOpen()) {
+      audio.setMusicMode('title');
+    } else if (sceneMode === 'village') {
+      audio.setMusicMode('village');
+    } else if (sceneMode === 'europe') {
+      audio.setMusicMode(activeEpisodeId === 'livingstone' ? 'port' : 'seville');
+    } else {
+      audio.setMusicMode(activeEpisodeId === 'livingstone' ? 'interior' : 'ocean');
+    }
+  };
 
   const setSceneMode = (next: ActiveSceneMode): void => {
     sceneMode = next;
+    interiorStepDist = 0;
     renderer.setSceneMode(next);
     if (input) {
       input.setSpaceActionMode(next === 'village' ? 'strike' : 'pause');
@@ -169,6 +237,7 @@ async function bootstrap(): Promise<void> {
     if (next !== 'europe') {
       waterfrontBar?.close();
     }
+    syncMusicMode();
   };
 
   const restorePauseAfterModal = (): void => {
@@ -198,20 +267,329 @@ async function bootstrap(): Promise<void> {
     );
   };
 
+  const getNearbyLivingstoneHub = (): Structure | null => {
+    if (activeEpisodeId !== 'livingstone') return null;
+    return (
+      world.findNearbyStructure(expedition.state.x, expedition.state.y, 2.2, 'PORT') ??
+      world.findNearbyStructure(expedition.state.x, expedition.state.y, 2.2, 'TICKET_OFFICE')
+    );
+  };
+
+  const getNearbyCacheHut = (): Structure | null =>
+    world.findNearbyStructure(expedition.state.x, expedition.state.y, 1.8, 'CACHE_HUT');
+
+  const syncLivingstoneStatus = (): void => {
+    if (activeEpisodeId !== 'livingstone' || !livingstoneStatus) return;
+    const rc = countDiscoveredRumors(rumorGraph);
+    livingstoneStatus.cluesFound = rc.found;
+    livingstoneStatus.totalClues = rc.total;
+    const tomb = world.data.settlements.find((s) => s.cultureCode === CultureId.INCA_CAPITAL);
+    if (tomb?.discovered) {
+      livingstoneStatus.tombDiscovered = true;
+    }
+    const sites = world.data.fieldSites ?? [];
+    livingstoneStatus.totalSites = sites.length;
+    livingstoneStatus.sitesCollected = sites.filter((s) => s.collected).length;
+    const relicsInPack = expedition.inventory.raw.items.filter((i) => i.kind === 'relic').length;
+    livingstoneStatus.relicsArchived = Math.max(
+      livingstoneStatus.relicsArchived,
+      relicsInPack + (livingstoneStatus.relicTurnedIn ? 1 : 0),
+    );
+    livingstoneStatus.health = expedition.state.health
+      ? { ...expedition.state.health }
+      : createInitialExplorerHealth();
+    livingstoneStatus.score =
+      expedition.state.scores.land +
+      expedition.state.scores.rivers +
+      expedition.state.scores.natives +
+      expedition.state.scores.mines +
+      expedition.state.scores.special +
+      expedition.inventory.raw.gold;
+    livingstoneStatus.expired =
+      !expedition.state.alive && clock.getState().year > activeDef.endYear;
+  };
+
+  const openLivingstoneEnd = (
+    outcome: 'victory' | 'out_of_time' | 'lost',
+    headline: string,
+    detail: string,
+  ): void => {
+    syncLivingstoneStatus();
+    if (!livingstoneStatus) return;
+    pauseForModal();
+    wasPausedBeforeModal = true;
+    if (outcome === 'victory') {
+      audio.playCourtFanfare(true, false);
+    } else {
+      audio.playHazard();
+    }
+    expeditionEndModal.open({
+      outcome,
+      headline,
+      detail,
+      year: clock.getState().year,
+      status: { ...livingstoneStatus, health: { ...livingstoneStatus.health } },
+      discoveredCounts: world.getDiscoveredCounts(),
+      gold: expedition.inventory.raw.gold,
+    });
+    syncHud();
+  };
+
   const syncHud = (): void => {
+    syncLivingstoneStatus();
     const zoom = renderer.getZoomState();
     const cs = campaign.getState();
     const snap = expedition.buildHudSnapshot(fogEnabled, zoom.isWorldMap, audio.isMuted(), {
-      rankTitle: cs.rankTitle,
-      treasuryGold: cs.treasuryGold,
+      rankTitle: activeEpisodeId === 'livingstone' ? 'Explorer' : cs.rankTitle,
+      treasuryGold: activeEpisodeId === 'livingstone' ? expedition.inventory.raw.gold : cs.treasuryGold,
       difficulty: cs.difficulty,
-      hasPubSave: hasPubQuest(),
-      inEurope: cs.inEurope,
+      hasPubSave: hasPubQuest(undefined, saveKeyForEpisode(activeEpisodeId)),
+      inEurope: activeEpisodeId === 'columbus' ? cs.inEurope : false,
+      livingstoneStatus: activeEpisodeId === 'livingstone' ? livingstoneStatus : null,
     });
     hud.update({
       ...snap,
       sceneMode,
+      musicMuted: audio.isMusicMuted(),
     });
+  };
+
+  const openPackModal = (): void => {
+    if (activeEpisodeId !== 'livingstone') return;
+    if (returnModal.isOpen() || portModal.isOpen() || titleScreen.isOpen()) return;
+    if (packModal.isOpen()) {
+      packModal.close();
+      restorePauseAfterModal();
+      syncHud();
+      return;
+    }
+    pauseForModal();
+    packModal.open();
+    syncHud();
+  };
+
+  const enterColonialPort = (hub: Structure): void => {
+    if (activeEpisodeId !== 'livingstone') return;
+    pauseForModal();
+    colonialPort = new EuropeWaterfrontController('zanzibar', hub.label);
+    colonialPort.resetAtBuilding(null);
+    setSceneMode('europe');
+    waterfrontBar.open(colonialPort.state);
+    renderer.updateWaterfrontScene(colonialPort.state, interiorElapsed);
+    audio.playSteamWhistle();
+    hud.showToast(hub.label.toUpperCase(), 'Walk to Society Outfitter, Hall, Harbor Inn, Ticket Office, or Steamer Pier.', 'discovery');
+    syncHud();
+  };
+
+  const openPortModal = (): void => {
+    if (activeEpisodeId !== 'livingstone') return;
+    if (returnModal.isOpen() || packModal.isOpen() || activeVillage || titleScreen.isOpen()) return;
+    if (portModal.isOpen()) {
+      portModal.close();
+      restorePauseAfterModal();
+      syncHud();
+      return;
+    }
+    const hub = getNearbyLivingstoneHub();
+    if (hub && sceneMode === 'overworld') {
+      enterColonialPort(hub);
+      return;
+    }
+    pauseForModal();
+    portModal.open(hub ? 'trade' : 'save');
+    syncHud();
+  };
+
+  const handleTakeBearings = (): void => {
+    if (activeEpisodeId !== 'livingstone') return;
+    const latestClue = rumorGraph.filter((n) => n.discovered).slice(-1)[0] ?? null;
+    const entry = expedition.takeBearings(
+      latestClue
+        ? { title: latestClue.targetLabel, x: latestClue.targetX, y: latestClue.targetY }
+        : null,
+    );
+    audio.playCompassTick();
+    hud.showToast('COMPASS BEARINGS', entry.detail, 'discovery');
+    syncHud();
+  };
+
+  const openTitleMenu = (): void => {
+    if (activeVillage) closeVillageScene(false);
+    transferModal.close();
+    returnModal.close();
+    encounterModal.close();
+    europeModal.close();
+    packModal.close();
+    portModal.close();
+    expeditionEndModal.close();
+    waterfrontBar.close();
+    expedition.setDemoMode(false);
+    observerVillagePhase = null;
+    observerVillageTimer = 0;
+    observerEuropeTimer = 0;
+    if (!clock.getState().paused) clock.togglePause();
+    hud.setVisible(false);
+    titleScreen.open();
+    syncMusicMode();
+  };
+
+  const loadEpisodeFresh = async (
+    episodeId: EpisodeId,
+    worldMode: 'historical' | 'procedural',
+    seed: string,
+    difficulty: DifficultyLevel,
+    demoMode: boolean,
+  ): Promise<void> => {
+    activeEpisodeId = episodeId;
+    const targetSeed =
+      seed.trim() || (episodeId === 'livingstone' ? 'INTERIOR-1890' : 'NEW-WORLD-1492');
+    currentWorldMode = worldMode;
+    currentSeed = targetSeed;
+
+    if (episodeId === 'livingstone') {
+      activeDef = LIVINGSTONE_DEF;
+      const nextData = await loadLivingstoneWorld({
+        mode: worldMode,
+        seed: targetSeed,
+      });
+      world = new WorldMap(nextData);
+      const startHub = world.data.structures.find((s) => s.kind === 'PORT') ?? world.data.structures[0];
+      const epDef: GameDefinition = startHub
+        ? { ...LIVINGSTONE_DEF, homePortCoords: { x: startHub.x, y: startHub.y } }
+        : LIVINGSTONE_DEF;
+      activeDef = epDef;
+      rumorGraph = buildRumorGraph(world, new SeededRng(`rumors-${targetSeed}`));
+      livingstoneStatus = {
+        relicRecovered: false,
+        relicTurnedIn: false,
+        relicName: ROYAL_TOMB_RELIC.name,
+        tombDiscovered: false,
+        cluesFound: 0,
+        totalClues: rumorGraph.length,
+        deadlineYear: epDef.endYear,
+        expired: false,
+        victory: false,
+        relicsArchived: 0,
+        sitesCollected: 0,
+        totalSites: world.data.fieldSites?.length ?? 0,
+        health: createInitialExplorerHealth(),
+        score: 0,
+      };
+      colonialPort = null;
+      pendingNegotiation = null;
+      journal.clear();
+      clock.setState({
+        year: epDef.startYear,
+        month: 4,
+        week: 0,
+        totalWeeks: 0,
+        speed: 1,
+        paused: false,
+        endYear: epDef.endYear,
+      });
+      currentMonth = 4;
+      expedition = new ExpeditionController(world, epDef, events, journal, clock);
+      campaign.setDifficulty(difficulty);
+      journal.addEntry({
+        dateLabel: clock.getDateLabel(),
+        category: 'diary',
+        title: 'Arrival at Zanzibar Quay (1890)',
+        detail:
+          'Find the Hidden Royal Tomb and recover the Golden Scepter of the Rift before 1895. Open your Pack (I) to hold trade gifts, talk to village elders for clues, and take compass bearings (B).',
+        x: Math.floor(expedition.state.x),
+        y: Math.floor(expedition.state.y),
+      });
+      renderer.setWorld(world, epDef);
+      renderer.setMonth(currentMonth);
+      renderer.setFogEnabled(fogEnabled);
+      renderer.setParty(expedition.state);
+      world.consumeDirtyChunks();
+      setSceneMode('overworld');
+      syncVillageVisibility();
+      titleScreen.close();
+      hud.setVisible(true);
+      if (demoMode) {
+        expedition.setDemoMode(true);
+        hud.showToast('OBSERVER (DEMO)', 'Automated interior trek engaged.', 'discovery');
+      } else {
+        audio.playSaveChime();
+        hud.showToast(
+          'EPISODE II: LIVINGSTONE',
+          `${startHub ? startHub.label : 'Coastal Port'} — Press I for Pack, B for Bearings, P for Port.`,
+          'discovery',
+        );
+      }
+      syncHud();
+      return;
+    }
+
+    // Episode I: Columbus
+    activeDef = COLUMBUS_DEF;
+    rumorGraph = [];
+    livingstoneStatus = null;
+    const nextData = await loadColumbusWorld({
+      mode: worldMode,
+      seed: targetSeed,
+    });
+    world = new WorldMap(nextData);
+    journal.clear();
+    clock.setState({
+      year: COLUMBUS_DEF.startYear,
+      month: 4,
+      week: 0,
+      totalWeeks: 0,
+      speed: 1,
+      paused: true,
+      endYear: COLUMBUS_DEF.endYear,
+    });
+    currentMonth = 4;
+    expedition = new ExpeditionController(world, COLUMBUS_DEF, events, journal, clock);
+    campaign.startNewCampaignInEurope(
+      expedition.state,
+      expedition.inventory,
+      world,
+      difficulty,
+    );
+    expedition.restoreExpeditionState({ ...expedition.state });
+    journal.addEntry({
+      dateLabel: clock.getDateLabel(),
+      category: 'diary',
+      title: 'Royal Commission — Seville, 1492',
+      detail:
+        'Docked on the Spanish waterfront with 4 ships, 100 men, 52 weeks of food, 300 trade goods, and 220g in your treasury. Visit the Outfitters, Palace, Home, or Pub, or board your flagship to set sail.',
+    });
+    renderer.setWorld(world, COLUMBUS_DEF);
+    renderer.setMonth(currentMonth);
+    renderer.setFogEnabled(fogEnabled);
+    renderer.setParty(expedition.state);
+    world.consumeDirtyChunks();
+    lastEuropeBuilding = 'palace';
+    waterfront.resetAtBuilding('palace');
+    setSceneMode('europe');
+    renderer.updateWaterfrontScene(waterfront.state, interiorElapsed);
+    syncVillageVisibility();
+
+    titleScreen.close();
+    hud.setVisible(true);
+
+    if (demoMode) {
+      expedition.setDemoMode(true);
+      departEuropeToSea();
+      hud.showToast(
+        'OBSERVER (DEMO)',
+        'Automated voyage engaged. Move with WASD or click Stop Demo.',
+        'discovery',
+      );
+    } else {
+      audio.playSaveChime();
+      europeModal.open('palace');
+      hud.showToast(
+        'SEVILLE WATERFRONT (1492)',
+        'Accept your Royal Commission, walk the quay, visit Outfitters, or board your ship to set sail.',
+        'discovery',
+      );
+    }
+    syncHud();
   };
 
   const openWaterfrontScene = (atBuilding: WaterfrontBuildingId | null = lastEuropeBuilding): void => {
@@ -232,6 +610,10 @@ async function bootstrap(): Promise<void> {
   };
 
   const openEuropeModal = (tab?: EuropeTab): void => {
+    if (activeEpisodeId === 'livingstone') {
+      openPortModal();
+      return;
+    }
     if (returnModal.isOpen()) return;
     if (encounterModal.isOpen()) closeEncounterModal();
     if (activeVillage) {
@@ -287,13 +669,64 @@ async function bootstrap(): Promise<void> {
     syncHud();
   };
 
+  const buildLivingstoneSaveExtras = () =>
+    activeEpisodeId === 'livingstone'
+      ? {
+          rumorGraph,
+          livingstoneMeta: livingstoneStatus
+            ? {
+                relicRecovered: livingstoneStatus.relicRecovered,
+                relicTurnedIn: livingstoneStatus.relicTurnedIn,
+                relicsArchived: livingstoneStatus.relicsArchived,
+                tombDiscovered: livingstoneStatus.tombDiscovered,
+                victory: livingstoneStatus.victory,
+                expired: livingstoneStatus.expired,
+              }
+            : undefined,
+        }
+      : {};
+
   const applyImportedSnapshot = async (
     snapshot: NonNullable<ReturnType<typeof loadPubQuest>>,
+    targetEpisodeId: EpisodeId = activeEpisodeId,
   ): Promise<{ ok: boolean; error?: string }> => {
-    if (
+    activeEpisodeId = targetEpisodeId;
+    if (targetEpisodeId === 'livingstone') {
+      activeDef = LIVINGSTONE_DEF;
+      const nextData = await loadLivingstoneWorld({
+        mode: snapshot.worldMeta.mode,
+        seed: snapshot.worldMeta.seed ?? 'INTERIOR-1890',
+      });
+      currentWorldMode = snapshot.worldMeta.mode;
+      currentSeed = snapshot.worldMeta.seed ?? currentSeed;
+      world = new WorldMap(nextData);
+      expedition = new ExpeditionController(world, LIVINGSTONE_DEF, events, journal, clock);
+      renderer.setWorld(world, LIVINGSTONE_DEF);
+      rumorGraph = buildRumorGraph(world, new SeededRng(`rumors-${currentSeed}`));
+      const hasRelic = snapshot.expedition.inventory.items.some((i) =>
+        i.tags.includes('royal_relic'),
+      );
+      livingstoneStatus = {
+        relicRecovered: hasRelic,
+        relicTurnedIn: false,
+        relicName: ROYAL_TOMB_RELIC.name,
+        tombDiscovered: false,
+        cluesFound: 0,
+        totalClues: rumorGraph.length,
+        deadlineYear: LIVINGSTONE_DEF.endYear,
+        expired: false,
+        victory: false,
+        relicsArchived: 0,
+        sitesCollected: 0,
+        totalSites: world.data.fieldSites?.length ?? 0,
+        health: snapshot.expedition.health ?? createInitialExplorerHealth(),
+        score: 0,
+      };
+    } else if (
       snapshot.worldMeta.mode !== currentWorldMode ||
       (snapshot.worldMeta.mode === 'procedural' && snapshot.worldMeta.seed !== currentSeed)
     ) {
+      activeDef = COLUMBUS_DEF;
       const nextData = await loadColumbusWorld({
         mode: snapshot.worldMeta.mode,
         seed: snapshot.worldMeta.seed ?? 'NEW-WORLD-1492',
@@ -311,8 +744,36 @@ async function bootstrap(): Promise<void> {
       expedition,
       campaign,
       journal,
+      rumorGraph: targetEpisodeId === 'livingstone' ? rumorGraph : undefined,
     });
     if (!res.ok) return res;
+
+    if (targetEpisodeId === 'livingstone') {
+      const rc = countDiscoveredRumors(rumorGraph);
+      const sites = world.data.fieldSites ?? [];
+      const sitesCollected = sites.filter((s) => s.collected).length;
+      const tomb = world.data.settlements.find((s) => s.cultureCode === CultureId.INCA_CAPITAL);
+      const meta = snapshot.livingstoneMeta;
+      const hasRelic = snapshot.expedition.inventory.items.some((i) =>
+        i.tags.includes('royal_relic'),
+      );
+      livingstoneStatus = {
+        relicRecovered: meta ? meta.relicRecovered : hasRelic,
+        relicTurnedIn: meta ? meta.relicTurnedIn : false,
+        relicName: ROYAL_TOMB_RELIC.name,
+        tombDiscovered: meta ? meta.tombDiscovered : Boolean(tomb?.discovered),
+        cluesFound: rc.found,
+        totalClues: rc.total,
+        deadlineYear: LIVINGSTONE_DEF.endYear,
+        expired: meta ? meta.expired : false,
+        victory: meta ? meta.victory : false,
+        relicsArchived: meta ? meta.relicsArchived : 0,
+        sitesCollected,
+        totalSites: sites.length,
+        health: expedition.state.health ?? createInitialExplorerHealth(),
+        score: livingstoneStatus?.score ?? 0,
+      };
+    }
 
     currentMonth = clock.getState().month;
     renderer.setMonth(currentMonth);
@@ -320,7 +781,7 @@ async function bootstrap(): Promise<void> {
     renderer.refreshStructures();
     renderer.setParty(expedition.state);
     audio.playSaveChime();
-    if (campaign.getState().inEurope) {
+    if (activeEpisodeId === 'columbus' && campaign.getState().inEurope) {
       openWaterfrontScene('pub');
     } else {
       setSceneMode('overworld');
@@ -331,6 +792,10 @@ async function bootstrap(): Promise<void> {
   };
 
   const openTransferModal = (): void => {
+    if (activeEpisodeId === 'livingstone') {
+      openPackModal();
+      return;
+    }
     if (returnModal.isOpen() || encounterModal.isOpen() || europeModal.isOpen()) return;
     if (transferModal.isOpen()) {
       transferModal.close();
@@ -349,7 +814,7 @@ async function bootstrap(): Promise<void> {
     syncHud();
   };
 
-  const openEncounterModal = (settlementId?: number): void => {
+  const openEncounterModal = (settlementId?: number, fromObserver = false): void => {
     if (returnModal.isOpen() || transferModal.isOpen() || europeModal.isOpen()) return;
     if (encounterModal.isOpen() || activeVillage) return;
     const session = expedition.openEncounter(settlementId);
@@ -363,11 +828,13 @@ async function bootstrap(): Promise<void> {
     if (!clock.getState().paused) {
       clock.togglePause();
     }
-    expedition.setDemoMode(false);
+    if (!fromObserver) {
+      expedition.setDemoMode(false);
+    }
     audio.playVillageEnter(st.cultureCode);
 
     const rng = new SeededRng(`village-${st.settlementId}-${villageRngSeq++}`);
-    activeVillage = new VillageSceneController(session, COLUMBUS_DEF, rng, {
+    activeVillage = new VillageSceneController(session, activeDef, rng, {
       getPlayerMen: () => expedition.inventory.raw.men,
       onBump: (alarm, message, triggeredCombat) => {
         events.emit({
@@ -416,7 +883,21 @@ async function bootstrap(): Promise<void> {
     });
 
     setSceneMode('village');
-    villageBar.open(st, activeVillage.state, expedition.inventory.getState());
+    if (fromObserver) {
+      observerVillagePhase = 'approach';
+      observerVillageTimer = 0;
+      activeVillage.setTarget(0, 2.0);
+      hud.showToast('OBSERVER · VISITING VILLAGE', `Approaching ${st.settlementName}...`, 'discovery');
+    } else {
+      observerVillagePhase = null;
+      observerVillageTimer = 0;
+    }
+    villageBar.open(st, activeVillage.state, expedition.inventory.getState(), {
+      canExcavateRelic:
+        activeEpisodeId === 'livingstone' &&
+        st.cultureCode === CultureId.INCA_CAPITAL &&
+        Boolean(livingstoneStatus && !livingstoneStatus.relicRecovered),
+    });
     renderer.updateVillageScene(activeVillage.state, interiorElapsed);
     syncHud();
   };
@@ -425,12 +906,18 @@ async function bootstrap(): Promise<void> {
     if (!activeVillage) return;
     const ctrl = activeVillage;
     activeVillage = null;
+    pendingNegotiation = null;
+    observerVillagePhase = null;
+    observerVillageTimer = 0;
     if (!ctrl.state.exited) {
       ctrl.leave(retreat);
     }
     villageBar.close();
     expedition.closeEncounter();
     setSceneMode('overworld');
+    if (expedition.isDemoMode()) {
+      expedition.clearWaypoint();
+    }
     if (expedition.state.alive && !wasPausedBeforeVillage && !isAnyModalOpen()) {
       if (clock.getState().paused) {
         clock.togglePause();
@@ -487,55 +974,19 @@ async function bootstrap(): Promise<void> {
       transferModal.close();
       returnModal.close();
       europeModal.close();
+      packModal.close();
+      portModal.close();
       if (encounterModal.isOpen()) {
         encounterModal.close();
         expedition.closeEncounter();
       }
-      const nextSeed = seed.trim() || 'NEW-WORLD-1492';
-      currentWorldMode = mode;
-      currentSeed = nextSeed;
-      const nextData = await loadColumbusWorld({
+      await loadEpisodeFresh(
+        activeEpisodeId,
         mode,
-        seed: nextSeed,
-      });
-      world = new WorldMap(nextData);
-      journal.clear();
-      expedition.setWorld(world);
-      campaign.startNewCampaignInEurope(
-        expedition.state,
-        expedition.inventory,
-        world,
+        seed,
         campaign.getState().difficulty,
+        false,
       );
-      expedition.restoreExpeditionState({ ...expedition.state });
-      if (!clock.getState().paused) {
-        clock.togglePause();
-      }
-      clock.setMonth(currentMonth);
-      journal.addEntry({
-        dateLabel: clock.getDateLabel(),
-        category: 'diary',
-        title: mode === 'historical' ? 'Western Sea Chart Loaded' : 'Uncharted World Forged',
-        detail: `Commissioned at Seville for ${nextData.sourceLabel} (${nextData.width}×${nextData.height}).`,
-      });
-      renderer.setWorld(world, COLUMBUS_DEF);
-      renderer.setMonth(currentMonth);
-      renderer.setFogEnabled(fogEnabled);
-      renderer.setParty(expedition.state);
-      lastEuropeBuilding = 'palace';
-      waterfront.resetAtBuilding('palace');
-      setSceneMode('europe');
-      renderer.updateWaterfrontScene(waterfront.state, interiorElapsed);
-      syncVillageVisibility();
-      world.consumeDirtyChunks();
-      audio.playDiscovery('new_world');
-      hud.showToast(
-        mode === 'historical' ? 'SEVILLE WATERFRONT (1492)' : `NEW WORLD: ${seed || '1492'}`,
-        nextData.sourceLabel,
-        'discovery',
-      );
-      europeModal.open('palace');
-      syncHud();
     } finally {
       worldSwitching = false;
     }
@@ -630,6 +1081,322 @@ async function bootstrap(): Promise<void> {
       hud.showToast('MANUAL CONTROL', 'Observer demo ended — helm is yours.', 'discovery');
       syncHud();
     },
+    onOpenPack: () => {
+      audio.unlock();
+      openPackModal();
+    },
+    onTakeBearings: () => {
+      audio.unlock();
+      handleTakeBearings();
+    },
+    onOpenPort: () => {
+      audio.unlock();
+      openPortModal();
+    },
+    onOpenTitleMenu: () => {
+      audio.unlock();
+      audio.playUiClick();
+      openTitleMenu();
+    },
+    onToggleMusic: () => {
+      audio.unlock();
+      audio.setMusicMuted(!audio.isMusicMuted());
+      audio.playUiClick();
+      syncHud();
+    },
+    onDiaryEntryClick: (x, y, title) => {
+      audio.unlock();
+      expedition.setWaypoint(x, y);
+      audio.playCompassTick();
+      hud.showToast('COURSE SET', `Steering toward ${title} (${Math.round(x)}, ${Math.round(y)}).`, 'discovery');
+      syncHud();
+    },
+    onCollectFieldSite: () => {
+      audio.unlock();
+      const res = expedition.collectNearbyFieldSite();
+      if (res.ok) {
+        audio.playRelicFound();
+        renderer.refreshStructures();
+        hud.showToast(
+          res.site ? res.site.label.toUpperCase() : 'SITE DISCOVERED',
+          res.message,
+          'discovery',
+        );
+      } else {
+        audio.playHazard();
+        hud.showToast('NOTHING TO COLLECT', res.message, 'hazard');
+      }
+      syncHud();
+    },
+    onRestCamp: () => {
+      audio.unlock();
+      const res = expedition.restAtCamp('camp');
+      if (res.ok) {
+        audio.playRestHeal();
+        hud.showToast('CAMP REST', res.message, 'discovery');
+      } else {
+        audio.playHazard();
+        hud.showToast('CANNOT REST', res.error ?? res.message, 'hazard');
+      }
+      syncHud();
+    },
+    onUseMedicine: () => {
+      audio.unlock();
+      const res = expedition.useMedicineKit();
+      if (res.ok) {
+        audio.playRestHeal();
+        hud.showToast('MEDICINE USED', res.message, 'discovery');
+      } else {
+        audio.playHazard();
+        hud.showToast('NO MEDICINE', res.message, 'hazard');
+      }
+      syncHud();
+    },
+  });
+
+  expeditionEndModal = new ExpeditionEndModal(hudHost, {
+    onNewExpedition: () => {
+      audio.unlock();
+      expeditionEndModal.close();
+      void loadEpisodeFresh(
+        activeEpisodeId,
+        currentWorldMode,
+        currentSeed,
+        campaign.getState().difficulty,
+        false,
+      );
+    },
+    onEpisodeMenu: () => {
+      audio.unlock();
+      expeditionEndModal.close();
+      openTitleMenu();
+    },
+    onClose: () => {
+      syncHud();
+    },
+  });
+
+  packModal = new PackModal(hudHost, {
+    getState: () => {
+      const tid = world.getTerrain(
+        Math.floor(world.normalizeX(expedition.state.x)),
+        Math.max(0, Math.min(world.height - 1, Math.floor(expedition.state.y))),
+      );
+      const isWaterTile =
+        tid === TerrainId.DEEP_WATER ||
+        tid === TerrainId.MEDIUM_WATER ||
+        tid === TerrainId.SHALLOW_WATER;
+      return {
+        inventory: expedition.inventory.getState(),
+        burdenedWithCanoe: expedition.isBurdenedWithCanoe(),
+        nearbyCacheHut: getNearbyCacheHut(),
+        canBuildCacheHut: !isWaterTile && expedition.state.mode === 'land',
+      };
+    },
+    onEquip: (itemId) => {
+      expedition.inventory.equipItem(itemId);
+      expedition.state.inventory = expedition.inventory.getState();
+      syncHud();
+    },
+    onBuildCacheHut: () => {
+      const res = buildOrFindCacheHut(world, expedition.state.x, expedition.state.y);
+      if (res.ok) {
+        audio.playOutpostBuilt('MISSION');
+        renderer.refreshStructures();
+        syncHud();
+      }
+      return { ok: res.ok, error: res.error };
+    },
+    onStashItem: (itemId) => {
+      const hut = getNearbyCacheHut();
+      if (!hut) return { ok: false, error: 'No Cache Hut nearby.' };
+      const ok = stashItemInCacheHut(hut, itemId, expedition.inventory);
+      if (ok) {
+        expedition.state.inventory = expedition.inventory.getState();
+        renderer.refreshStructures();
+        syncHud();
+        return { ok: true };
+      }
+      return { ok: false, error: 'Item not found.' };
+    },
+    onRetrieveItem: (itemId) => {
+      const hut = getNearbyCacheHut();
+      if (!hut) return { ok: false, error: 'No Cache Hut nearby.' };
+      const ok = retrieveItemFromCacheHut(hut, itemId, expedition.inventory);
+      if (ok) {
+        expedition.state.inventory = expedition.inventory.getState();
+        renderer.refreshStructures();
+        syncHud();
+        return { ok: true };
+      }
+      return { ok: false, error: 'Item not found in Cache Hut.' };
+    },
+    onClose: () => {
+      restorePauseAfterModal();
+      syncHud();
+    },
+  });
+
+  portModal = new PortModal(hudHost, {
+    getState: () => {
+      const hub = getNearbyLivingstoneHub();
+      return {
+        hub,
+        inventory: expedition.inventory.getState(),
+        clock: clock.getState(),
+        shopCatalog: LIVINGSTONE_SHOP_CATALOG,
+        routes: hub ? getFastTravelRoutes(world, hub.id) : [],
+        hasSave: hasPubQuest(undefined, LIVINGSTONE_SAVE_KEY),
+        savedAtIso: getPubSaveTimestamp(undefined, LIVINGSTONE_SAVE_KEY),
+        status: livingstoneStatus,
+      };
+    },
+    onBuyCatalogItem: (item) => {
+      if (!expedition.inventory.spendGold(item.value)) {
+        audio.playHazard();
+        return { ok: false, error: `Requires ${item.value}g.` };
+      }
+      const id = `${item.id}-${Date.now()}-${Math.floor(Math.random() * 999)}`;
+      expedition.inventory.addItem({ ...item, id, tags: [...item.tags] });
+      expedition.state.inventory = expedition.inventory.getState();
+      audio.playTrade();
+      syncHud();
+      return { ok: true };
+    },
+    onBuyProvisions: () => {
+      if (!expedition.inventory.spendGold(25)) {
+        audio.playHazard();
+        return { ok: false, error: 'Provisions cost 25g.' };
+      }
+      expedition.inventory.addFood(10);
+      expedition.state.inventory = expedition.inventory.getState();
+      audio.playTrade();
+      syncHud();
+      return { ok: true };
+    },
+    onHireBearers: () => {
+      if (!expedition.inventory.spendGold(20)) {
+        audio.playHazard();
+        return { ok: false, error: 'Hiring 2 bearers costs 20g.' };
+      }
+      expedition.inventory.setBearers(expedition.inventory.raw.bearers + 2);
+      expedition.state.inventory = expedition.inventory.getState();
+      audio.playTrade();
+      syncHud();
+      return { ok: true };
+    },
+    onSellHandItem: () => {
+      const held = expedition.inventory.getEquippedItem();
+      if (!held) {
+        return { accepted: false, headline: 'Empty Hand', detail: 'Hold an item in your Pack first.' };
+      }
+      const res = evaluatePortSale(held, expedition.inventory);
+      expedition.state.inventory = expedition.inventory.getState();
+      if (res.accepted) {
+        audio.playTrade();
+        if (res.victoryRelicTurnedIn && livingstoneStatus) {
+          livingstoneStatus.relicTurnedIn = true;
+          livingstoneStatus.victory = true;
+          journal.addEntry({
+            dateLabel: clock.getDateLabel(),
+            category: 'discovery',
+            title: 'EPISODE II VICTORY — ROYAL RELIC DELIVERED',
+            detail: res.detail,
+          });
+          portModal.close();
+          openLivingstoneEnd('victory', 'ROYAL GEOGRAPHICAL SOCIETY MEDAL', res.detail);
+        }
+      } else {
+        audio.playHazard();
+      }
+      syncHud();
+      return res;
+    },
+    onRestAtInn: () => {
+      const res = expedition.restAtCamp('port');
+      if (res.ok) {
+        audio.playRestHeal();
+        syncHud();
+        return { ok: true, message: res.message };
+      }
+      audio.playHazard();
+      return { ok: false, error: res.error ?? res.message };
+    },
+    onBookPassage: (route) => {
+      const res = executeFastTravel(world, expedition.state, expedition.inventory, clock, route);
+      if (!res.ok) {
+        audio.playHazard();
+        return { ok: false, error: res.error };
+      }
+      audio.playSteamWhistle();
+      expedition.markCurrentHubVisited();
+      renderer.setParty(expedition.state);
+      if (colonialPort) {
+        const destHub = world.getStructure(route.toStructureId);
+        if (destHub) {
+          colonialPort = new EuropeWaterfrontController('zanzibar', destHub.label);
+          colonialPort.resetAtBuilding('pub');
+        }
+      }
+      journal.addEntry({
+        dateLabel: clock.getDateLabel(),
+        category: 'diary',
+        title: `Passage to ${route.toLabel}`,
+        detail: `Traveled ${route.distanceTiles} tiles in ${route.travelWeeks} wk(s).`,
+        x: Math.floor(expedition.state.x),
+        y: Math.floor(expedition.state.y),
+      });
+      syncHud();
+      return { ok: true };
+    },
+    onSave: () => {
+      const snap = createSaveSnapshot({
+        world,
+        worldMode: currentWorldMode,
+        seed: currentSeed,
+        clock,
+        expedition,
+        campaign,
+        journal,
+        ...buildLivingstoneSaveExtras(),
+      });
+      const ok = savePubQuest(snap, undefined, LIVINGSTONE_SAVE_KEY);
+      if (ok) audio.playSaveChime();
+      syncHud();
+      return ok
+        ? { ok: true, savedAtIso: snap.savedAtIso }
+        : { ok: false, error: 'Browser storage unavailable.' };
+    },
+    onRestore: () => {
+      const snap = loadPubQuest(undefined, LIVINGSTONE_SAVE_KEY);
+      if (!snap) return { ok: false, error: 'No Episode II save found.' };
+      void applyImportedSnapshot(snap, 'livingstone');
+      return { ok: true };
+    },
+    onExport: () => {
+      const snap = createSaveSnapshot({
+        world,
+        worldMode: currentWorldMode,
+        seed: currentSeed,
+        clock,
+        expedition,
+        campaign,
+        journal,
+        ...buildLivingstoneSaveExtras(),
+      });
+      audio.playSaveChime();
+      return serializeSaveJson(snap);
+    },
+    onImport: (jsonText) => {
+      const parsed = parseSaveJson(jsonText);
+      if (!parsed.ok) return { ok: false, error: parsed.error };
+      void applyImportedSnapshot(parsed.snapshot, 'livingstone');
+      return { ok: true };
+    },
+    onClose: () => {
+      restorePauseAfterModal();
+      syncHud();
+    },
   });
 
   const departEuropeToSea = (): { ok: boolean; error?: string } => {
@@ -674,14 +1441,55 @@ async function bootstrap(): Promise<void> {
   waterfrontBar = new WaterfrontBar(hudHost, {
     onWalkToBuilding: (id) => {
       audio.unlock();
-      waterfront.moveToBuilding(id);
+      getActiveWaterfront().moveToBuilding(id);
     },
     onEnterBuilding: (id) => {
       audio.unlock();
+      if (activeEpisodeId === 'livingstone' && colonialPort) {
+        if (id === 'ship') {
+          audio.playSteamWhistle();
+          waterfrontBar.close();
+          setSceneMode('overworld');
+          restorePauseAfterModal();
+          syncHud();
+          return;
+        }
+        if (id === 'home') {
+          const res = restAndRecover(
+            expedition.state.health ?? createInitialExplorerHealth(),
+            expedition.inventory,
+            clock,
+            'port',
+          );
+          if (res.ok) {
+            expedition.state.inventory = expedition.inventory.getState();
+            audio.playRestHeal();
+            hud.showToast('HARBOR INN', res.message, 'discovery');
+          } else {
+            audio.playHazard();
+            hud.showToast('HARBOR INN', res.error ?? res.message, 'hazard');
+          }
+          colonialPort.resetAtBuilding('home');
+          syncHud();
+          return;
+        }
+        colonialPort.resetAtBuilding(id);
+        portModal.open(id === 'outfit' ? 'trade' : id === 'pub' ? 'travel' : 'save');
+        syncHud();
+        return;
+      }
       lastEuropeBuilding = id;
       openEuropeModal(id);
     },
     onSetSail: () => {
+      if (activeEpisodeId === 'livingstone') {
+        audio.playSteamWhistle();
+        waterfrontBar.close();
+        setSceneMode('overworld');
+        restorePauseAfterModal();
+        syncHud();
+        return;
+      }
       departEuropeToSea();
     },
   });
@@ -689,7 +1497,19 @@ async function bootstrap(): Promise<void> {
   const syncVillageBar = (session = expedition.getActiveEncounter()): void => {
     if (!activeVillage || !session) return;
     activeVillage.syncFromEncounter();
-    villageBar.update(session.getState(), activeVillage.state, expedition.inventory.getState());
+    const st = session.getState();
+    const settlement = world.data.settlements.find((x) => x.id === st.settlementId);
+    villageBar.update(st, activeVillage.state, expedition.inventory.getState(), {
+      canExcavateRelic:
+        activeEpisodeId === 'livingstone' &&
+        st.cultureCode === CultureId.INCA_CAPITAL &&
+        Boolean(livingstoneStatus && !livingstoneStatus.relicRecovered),
+      pendingNegotiation: activeEpisodeId === 'livingstone' ? pendingNegotiation : null,
+      localGoods:
+        activeEpisodeId === 'livingstone' && settlement
+          ? getVillageLocalGoods(settlement)
+          : undefined,
+    });
   };
 
   villageBar = new VillageBar(hudHost, {
@@ -796,6 +1616,154 @@ async function bootstrap(): Promise<void> {
       audio.unlock();
       closeVillageScene(retreat);
     },
+    onOfferHandItem: () => {
+      audio.unlock();
+      const s = expedition.getActiveEncounter();
+      if (!s || !activeVillage) return;
+      const held = expedition.inventory.getEquippedItem();
+      if (!held) {
+        hud.showToast('EMPTY HAND', 'Open your Pack (I) to hold a gift or trade item.', 'hazard');
+        return;
+      }
+      const st = s.getState();
+      const settlement = world.data.settlements.find((x) => x.id === st.settlementId);
+      if (!settlement) return;
+      const prop = proposeItemOffer(settlement, held, expedition.inventory, rumorGraph, world);
+      if (prop.accepted && prop.negotiation) {
+        pendingNegotiation = prop.negotiation;
+        audio.playUiClick();
+      } else {
+        pendingNegotiation = null;
+        audio.playHazard();
+        hud.showToast(
+          prop.refusal?.headline ?? 'OFFER DECLINED',
+          prop.refusal?.detail ?? 'The chief declines this item.',
+          'hazard',
+        );
+      }
+      syncVillageBar(s);
+      syncHud();
+    },
+    onAcceptNegotiation: () => {
+      audio.unlock();
+      const s = expedition.getActiveEncounter();
+      if (!s || !activeVillage || !pendingNegotiation) return;
+      const neg = pendingNegotiation;
+      pendingNegotiation = null;
+      const settlement = world.data.settlements.find((x) => x.id === neg.settlementId);
+      if (!settlement) return;
+      const res = acceptItemOffer(settlement, neg, expedition.inventory, rumorGraph, world);
+      expedition.state.inventory = expedition.inventory.getState();
+      if (res.accepted) {
+        audio.playTrade();
+        activeVillage.triggerGiftVisual();
+        if (res.clueUnlocked) {
+          journal.addEntry({
+            dateLabel: clock.getDateLabel(),
+            category: 'rumor',
+            title: `Clue: ${res.clueUnlocked.targetLabel}`,
+            detail: res.clueUnlocked.clueText,
+            x: res.clueUnlocked.targetX,
+            y: res.clueUnlocked.targetY,
+          });
+        }
+      } else {
+        audio.playHazard();
+      }
+      hud.showToast(res.headline, res.detail, res.accepted ? 'discovery' : 'hazard');
+      syncVillageBar(s);
+      syncHud();
+    },
+    onDeclineNegotiation: () => {
+      audio.unlock();
+      audio.playUiClick();
+      pendingNegotiation = null;
+      hud.showToast('OFFER DECLINED', 'You return the item to your hand.', 'discovery');
+      syncVillageBar();
+      syncHud();
+    },
+    onBuyLocalGood: (goodId) => {
+      audio.unlock();
+      const s = expedition.getActiveEncounter();
+      if (!s || !activeVillage) return;
+      const st = s.getState();
+      const settlement = world.data.settlements.find((x) => x.id === st.settlementId);
+      if (!settlement) return;
+      const res = buyVillageLocalGood(settlement, goodId, expedition.inventory);
+      if (res.ok && res.item) {
+        expedition.state.inventory = expedition.inventory.getState();
+        audio.playTrade();
+        hud.showToast('ACQUIRED', `Bought ${res.item.name}. Open Pack (I) to inspect or hold it.`, 'discovery');
+      } else {
+        audio.playHazard();
+        hud.showToast('PURCHASE FAILED', res.error ?? 'Could not purchase item.', 'hazard');
+      }
+      syncVillageBar(s);
+      syncHud();
+    },
+    onRestAtVillage: () => {
+      audio.unlock();
+      const res = expedition.restAtCamp('village');
+      if (res.ok) {
+        audio.playRestHeal();
+        hud.showToast('VILLAGE REST', res.message, 'discovery');
+      } else {
+        audio.playHazard();
+        hud.showToast('CANNOT REST', res.error ?? res.message, 'hazard');
+      }
+      syncVillageBar();
+      syncHud();
+    },
+    onAskClue: () => {
+      audio.unlock();
+      const s = expedition.getActiveEncounter();
+      if (!s || !activeVillage) return;
+      const st = s.getState();
+      const node = querySettlementRumor(rumorGraph, st.settlementId, world);
+      if (node) {
+        audio.playDiscovery('village');
+        journal.addEntry({
+          dateLabel: clock.getDateLabel(),
+          category: 'rumor',
+          title: `Clue: ${node.targetLabel}`,
+          detail: node.clueText,
+          x: node.targetX,
+          y: node.targetY,
+        });
+        hud.showToast(`CLUE TIER ${node.tier}`, node.clueText, 'discovery');
+      } else {
+        hud.showToast('NO NEW CLUES', 'The elders know nothing beyond what is already in your diary.', 'discovery');
+      }
+      syncVillageBar(s);
+      syncHud();
+    },
+    onExcavateRelic: () => {
+      audio.unlock();
+      const s = expedition.getActiveEncounter();
+      if (!s || !activeVillage || !livingstoneStatus || livingstoneStatus.relicRecovered) return;
+      expedition.inventory.addItem({ ...ROYAL_TOMB_RELIC, tags: [...ROYAL_TOMB_RELIC.tags] });
+      expedition.inventory.equipItem(ROYAL_TOMB_RELIC.id);
+      expedition.state.inventory = expedition.inventory.getState();
+      livingstoneStatus.relicRecovered = true;
+      livingstoneStatus.tombDiscovered = true;
+      audio.playRelicFound();
+      activeVillage.triggerAmazeVisual();
+      journal.addEntry({
+        dateLabel: clock.getDateLabel(),
+        category: 'discovery',
+        title: `Recovered: ${ROYAL_TOMB_RELIC.name}`,
+        detail: 'Return to any coastal Port or Society Station and turn in the relic to complete Episode II!',
+        x: Math.floor(expedition.state.x),
+        y: Math.floor(expedition.state.y),
+      });
+      hud.showToast(
+        'ROYAL RELIC RECOVERED!',
+        `Carry the ${ROYAL_TOMB_RELIC.name} back to any Society Port!`,
+        'discovery',
+      );
+      syncVillageBar(s);
+      syncHud();
+    },
   });
 
   europeModal = new EuropeModal(hudHost, {
@@ -862,6 +1830,7 @@ async function bootstrap(): Promise<void> {
         expedition,
         campaign,
         journal,
+        ...buildLivingstoneSaveExtras(),
       });
       const saved = savePubQuest(snap);
       if (saved) {
@@ -900,6 +1869,7 @@ async function bootstrap(): Promise<void> {
         expedition,
         campaign,
         journal,
+        ...buildLivingstoneSaveExtras(),
       });
       audio.playSaveChime();
       return serializeSaveJson(snap);
@@ -1193,7 +2163,7 @@ async function bootstrap(): Promise<void> {
   events.on('bearerRunaway', (ev) => {
     audio.playHazard();
     hud.showToast('BEARERS FLED!', ev.message, 'hazard');
-    if (ev.overloaded && sceneMode === 'overworld' && !isAnyModalOpen()) {
+    if (ev.overloaded && sceneMode === 'overworld' && !isAnyModalOpen() && !expedition.isDemoMode()) {
       openTransferModal();
     }
     syncHud();
@@ -1215,7 +2185,21 @@ async function bootstrap(): Promise<void> {
 
   events.on('settlementEntered', (ev) => {
     if (!isAnyModalOpen() && sceneMode === 'overworld') {
-      openEncounterModal(ev.settlementId);
+      openEncounterModal(ev.settlementId, expedition.isDemoMode());
+    }
+  });
+
+  events.on('hubEntered', (ev) => {
+    if (
+      activeEpisodeId === 'livingstone' &&
+      !isAnyModalOpen() &&
+      sceneMode === 'overworld' &&
+      !expedition.isDemoMode()
+    ) {
+      const hub = world.getStructure(ev.structureId);
+      if (hub) {
+        enterColonialPort(hub);
+      }
     }
   });
 
@@ -1236,6 +2220,17 @@ async function bootstrap(): Promise<void> {
     renderer.refreshStructures();
     const verdict = campaign.evaluateCourtAudience(expedition.state, world, clock);
     audio.playCourtFanfare(verdict.promoted, verdict.jailedMonths > 0);
+    if (expedition.isDemoMode() && !campaign.getState().endgameReached) {
+      lastEuropeBuilding = 'palace';
+      setSceneMode('europe');
+      waterfront.resetAtBuilding('palace');
+      waterfrontBar.open(waterfront.state);
+      waterfront.moveToBuilding('ship');
+      observerEuropeTimer = 3.2;
+      hud.showToast('OBSERVER · COURT AUDIENCE', verdict.headline, 'discovery');
+      syncHud();
+      return;
+    }
     pauseForModal();
     wasPausedBeforeModal = true;
     lastEuropeBuilding = 'palace';
@@ -1247,8 +2242,23 @@ async function bootstrap(): Promise<void> {
   });
 
   events.on('expeditionLost', (ev) => {
+    expedition.setDemoMode(false);
+    observerVillagePhase = null;
+    observerVillageTimer = 0;
+    observerEuropeTimer = 0;
     audio.playHazard();
     renderer.triggerHazardPulse();
+    if (activeEpisodeId === 'livingstone') {
+      const isTimeout = clock.getState().year > activeDef.endYear;
+      openLivingstoneEnd(
+        isTimeout ? 'out_of_time' : 'lost',
+        isTimeout ? 'OUT OF TIME — 1895' : 'EXPEDITION LOST',
+        isTimeout
+          ? 'The Royal Geographical Society deadline has passed and search parties have returned empty-handed.'
+          : 'Exhausted by fever and the harsh interior, your explorer falls far from port.',
+      );
+      return;
+    }
     pauseForModal();
     wasPausedBeforeModal = true;
     returnModal.open(ev.summary);
@@ -1311,6 +2321,10 @@ async function bootstrap(): Promise<void> {
     },
     onBoardShip: () => {
       audio.unlock();
+      if (activeEpisodeId === 'livingstone') {
+        handleTakeBearings();
+        return;
+      }
       tryBoardShip();
     },
     onEnterVillage: () => {
@@ -1325,11 +2339,23 @@ async function bootstrap(): Promise<void> {
       audio.unlock();
       openEuropeModal();
     },
+    onOpenPack: () => {
+      audio.unlock();
+      openPackModal();
+    },
     onEscape: () => {
       if (titleScreen.isOpen()) {
         return;
       }
-      if (europeModal.isOpen()) {
+      if (packModal.isOpen()) {
+        packModal.close();
+        restorePauseAfterModal();
+        syncHud();
+      } else if (portModal.isOpen()) {
+        portModal.close();
+        restorePauseAfterModal();
+        syncHud();
+      } else if (europeModal.isOpen()) {
         closeEuropeModal();
       } else if (activeVillage) {
         closeVillageScene(activeVillage.state.inCombat);
@@ -1347,13 +2373,25 @@ async function bootstrap(): Promise<void> {
     onClickCanvas: (clientX, clientY) => {
       if (isAnyModalOpen()) return;
       if (sceneMode === 'village' && activeVillage) {
+        if (expedition.isDemoMode()) {
+          expedition.setDemoMode(false);
+          observerVillagePhase = null;
+          observerEuropeTimer = 0;
+          hud.showToast('MANUAL CONTROL', 'Observer demo ended — helm is yours.', 'discovery');
+        }
         const pt = renderer.pickInteriorPoint(clientX, clientY);
         if (pt) activeVillage.setTarget(pt.x, pt.z);
         return;
       }
       if (sceneMode === 'europe') {
+        if (expedition.isDemoMode()) {
+          expedition.setDemoMode(false);
+          observerVillagePhase = null;
+          observerEuropeTimer = 0;
+          hud.showToast('MANUAL CONTROL', 'Observer demo ended — helm is yours.', 'discovery');
+        }
         const pt = renderer.pickInteriorPoint(clientX, clientY);
-        if (pt) waterfront.setTarget(pt.x, pt.z);
+        if (pt) getActiveWaterfront().setTarget(pt.x, pt.z);
         return;
       }
       if (expedition.isDemoMode()) {
@@ -1367,110 +2405,54 @@ async function bootstrap(): Promise<void> {
   });
 
   titleScreen = new TitleScreen(hudHost, {
-    hasPubSave: () => hasPubQuest(),
-    getPubSavedAt: () => getPubSaveTimestamp(),
+    hasPubSave: (epId) => hasPubQuest(undefined, saveKeyForEpisode(epId)),
+    getPubSavedAt: (epId) => getPubSaveTimestamp(undefined, saveKeyForEpisode(epId)),
     onStart: async (opts) => {
       audio.unlock();
-      const targetSeed = opts.seed.trim() || 'NEW-WORLD-1492';
-      if (
-        opts.worldMode !== currentWorldMode ||
-        (opts.worldMode === 'procedural' && targetSeed !== currentSeed)
-      ) {
-        currentWorldMode = opts.worldMode;
-        currentSeed = targetSeed;
-        const nextData = await loadColumbusWorld({
-          mode: opts.worldMode,
-          seed: targetSeed,
-        });
-        world = new WorldMap(nextData);
-        expedition.setWorld(world);
-        renderer.setWorld(world, COLUMBUS_DEF);
-        renderer.setMonth(currentMonth);
-        renderer.setFogEnabled(fogEnabled);
-        world.consumeDirtyChunks();
-      }
-      journal.clear();
-      campaign.startNewCampaignInEurope(
-        expedition.state,
-        expedition.inventory,
-        world,
+      await loadEpisodeFresh(
+        opts.episodeId,
+        opts.worldMode,
+        opts.seed,
         opts.difficulty,
+        opts.demoMode,
       );
-      expedition.restoreExpeditionState({ ...expedition.state });
-      if (!clock.getState().paused) {
-        clock.togglePause();
-      }
-      journal.addEntry({
-        dateLabel: clock.getDateLabel(),
-        category: 'diary',
-        title: 'Royal Commission — Seville, 1492',
-        detail:
-          'Docked on the Spanish waterfront with 4 ships, 100 men, 52 weeks of food, 300 trade goods, and 220g in your treasury. Visit the Outfitters, Palace, Home, or Pub, or board your flagship to set sail.',
-      });
-      lastEuropeBuilding = 'palace';
-      waterfront.resetAtBuilding('palace');
-      setSceneMode('europe');
-      renderer.updateWaterfrontScene(waterfront.state, interiorElapsed);
-      syncVillageVisibility();
-
-      titleScreen.close();
-      hud.setVisible(true);
-
-      if (opts.demoMode) {
-        expedition.setDemoMode(true);
-        departEuropeToSea();
-        hud.showToast(
-          'OBSERVER (DEMO)',
-          'Automated voyage engaged. Move with WASD or click Stop Demo.',
-          'discovery',
-        );
-      } else {
-        audio.playSaveChime();
-        europeModal.open('palace');
-        hud.showToast(
-          'SEVILLE WATERFRONT (1492)',
-          'Accept your Royal Commission, walk the quay, visit Outfitters, or board your ship to set sail.',
-          'discovery',
-        );
-      }
-      syncHud();
     },
-    onContinuePub: async () => {
+    onContinuePub: async (epId) => {
       audio.unlock();
-      const snap = loadPubQuest();
+      const snap = loadPubQuest(undefined, saveKeyForEpisode(epId));
       if (!snap) {
         audio.playHazard();
-        return { ok: false, error: 'No saved quest found in the Pub.' };
+        return { ok: false, error: 'No saved quest found for this episode.' };
       }
-      const res = await applyImportedSnapshot(snap);
+      const res = await applyImportedSnapshot(snap, epId);
       if (!res.ok) {
         audio.playHazard();
         return res;
       }
       titleScreen.close();
       hud.setVisible(true);
-      if (!campaign.getState().inEurope && clock.getState().paused) {
+      if ((epId === 'livingstone' || !campaign.getState().inEurope) && clock.getState().paused) {
         clock.togglePause();
       }
       hud.showToast('QUEST RESTORED', `Resumed from ${snap.savedAtIso.slice(0, 10)}.`, 'discovery');
       syncHud();
       return { ok: true };
     },
-    onImportSave: async (jsonText: string) => {
+    onImportSave: async (jsonText: string, epId) => {
       audio.unlock();
       const parsed = parseSaveJson(jsonText);
       if (!parsed.ok) {
         audio.playHazard();
         return { ok: false, error: parsed.error };
       }
-      const res = await applyImportedSnapshot(parsed.snapshot);
+      const res = await applyImportedSnapshot(parsed.snapshot, epId);
       if (!res.ok) {
         audio.playHazard();
         return res;
       }
       titleScreen.close();
       hud.setVisible(true);
-      if (!campaign.getState().inEurope && clock.getState().paused) {
+      if ((epId === 'livingstone' || !campaign.getState().inEurope) && clock.getState().paused) {
         clock.togglePause();
       }
       hud.showToast('SAVE IMPORTED', 'Expedition loaded successfully.', 'discovery');
@@ -1488,6 +2470,7 @@ async function bootstrap(): Promise<void> {
   hud.setVisible(false);
   syncHud();
   titleScreen.open();
+  syncMusicMode();
 
   let rafId = 0;
   let lastTimeMs = performance.now();
@@ -1542,7 +2525,85 @@ async function bootstrap(): Promise<void> {
     } else if (sceneMode === 'village' && activeVillage) {
       interiorElapsed += dt;
       if (!modalOpen) {
+        if (expedition.isDemoMode()) {
+          if (cmd.dx !== 0 || cmd.dy !== 0) {
+            expedition.setDemoMode(false);
+            observerVillagePhase = null;
+            observerVillageTimer = 0;
+            hud.showToast('MANUAL CONTROL', 'Observer demo ended — helm is yours.', 'discovery');
+          } else {
+            observerVillageTimer += dt;
+            if (activeVillage.state.inCombat) {
+              activeVillage.leave(true);
+            } else if (observerVillagePhase === 'approach') {
+              if (activeVillage.state.playerTargetX === null) {
+                activeVillage.setTarget(0, 2.0);
+              }
+              if (activeVillage.state.nearChief || observerVillageTimer >= 2.8) {
+                observerVillagePhase = 'interact';
+                observerVillageTimer = 0;
+                const session = expedition.getActiveEncounter();
+                if (session) {
+                  if (activeEpisodeId === 'livingstone') {
+                    const node = querySettlementRumor(
+                      rumorGraph,
+                      activeVillage.state.settlementId,
+                      world,
+                    );
+                    if (node) {
+                      journal.addEntry({
+                        dateLabel: clock.getDateLabel(),
+                        category: 'rumor',
+                        title: `Rumor: ${node.targetLabel}`,
+                        detail: node.clueText,
+                        x: node.targetX,
+                        y: node.targetY,
+                      });
+                      audio.playDiscovery('village');
+                      hud.showToast('OBSERVER · RUMOR LEARNED', node.targetLabel, 'discovery');
+                    }
+                  } else if (expedition.inventory.raw.goods >= 10) {
+                    const giftRes = session.offerGifts();
+                    if (giftRes.ok) {
+                      activeVillage.triggerGiftVisual();
+                      audio.playTrade();
+                    }
+                  } else {
+                    const tradeRes = session.openTrade();
+                    if (!tradeRes.ok) {
+                      session.amazeNatives();
+                      activeVillage.triggerAmazeVisual();
+                    }
+                  }
+                  activeVillage.syncFromEncounter();
+                  syncVillageBar();
+                }
+              }
+            } else if (observerVillagePhase === 'interact') {
+              if (observerVillageTimer >= 1.4) {
+                observerVillagePhase = 'exit';
+                observerVillageTimer = 0;
+                activeVillage.setTarget(0, activeVillage.state.halfDepth);
+              }
+            } else if (observerVillagePhase === 'exit') {
+              if (observerVillageTimer >= 4.0) {
+                activeVillage.leave(false);
+              }
+            }
+          }
+        }
+        const prevX = activeVillage.state.playerX;
+        const prevZ = activeVillage.state.playerZ;
         activeVillage.step(dt, cmd.dx, cmd.dy);
+        const moved = Math.hypot(
+          activeVillage.state.playerX - prevX,
+          activeVillage.state.playerZ - prevZ,
+        );
+        interiorStepDist += moved;
+        if (interiorStepDist >= 1.55) {
+          interiorStepDist -= 1.55;
+          audio.playMoveStep('land');
+        }
       }
       renderer.updateVillageScene(activeVillage.state, interiorElapsed);
       renderer.render(dt);
@@ -1557,16 +2618,96 @@ async function bootstrap(): Promise<void> {
       }
     } else if (sceneMode === 'europe') {
       interiorElapsed += dt;
+      const wf = getActiveWaterfront();
       if (!modalOpen) {
-        waterfront.step(dt, cmd.dx, cmd.dy);
-        const entered = waterfront.state.enteredBuilding;
-        if (entered) {
-          lastEuropeBuilding = entered;
-          openEuropeModal(entered);
+        const isObserverEurope = expedition.isDemoMode() && activeEpisodeId === 'columbus';
+        if (isObserverEurope) {
+          if (cmd.dx !== 0 || cmd.dy !== 0) {
+            expedition.setDemoMode(false);
+            observerEuropeTimer = 0;
+            hud.showToast('MANUAL CONTROL', 'Observer demo ended — helm is yours.', 'discovery');
+          } else {
+            observerEuropeTimer -= dt;
+          }
+        }
+        const prevX = wf.state.playerX;
+        const prevZ = wf.state.playerZ;
+        wf.step(dt, cmd.dx, cmd.dy);
+        const moved = Math.hypot(wf.state.playerX - prevX, wf.state.playerZ - prevZ);
+        interiorStepDist += moved;
+        if (interiorStepDist >= 1.55) {
+          interiorStepDist -= 1.55;
+          audio.playMoveStep('land');
+        }
+        const entered = wf.state.enteredBuilding;
+        if (isObserverEurope && expedition.isDemoMode()) {
+          if (entered === 'ship' || observerEuropeTimer <= 0) {
+            if (campaign.getState().endgameReached) {
+              expedition.setDemoMode(false);
+              observerEuropeTimer = 0;
+              openEuropeModal('palace');
+            } else {
+              const draftInv = expedition.inventory.getState();
+              if (draftInv.ships < 1) {
+                campaign.executeOutfitterTrade('ships', 'buy', draftInv, 1);
+              }
+              if (draftInv.men < 20) {
+                campaign.executeOutfitterTrade('men', 'buy', draftInv, 20 - draftInv.men);
+              }
+              if (draftInv.foodWeeks < 20) {
+                const bundles = Math.ceil((20 - draftInv.foodWeeks) / 10);
+                campaign.executeOutfitterTrade('foodWeeks', 'buy', draftInv, bundles);
+              }
+              expedition.restoreExpeditionState({
+                ...expedition.state,
+                inventory: draftInv,
+              });
+              const sailRes = departEuropeToSea();
+              if (!sailRes.ok) {
+                expedition.setDemoMode(false);
+                observerEuropeTimer = 0;
+                openEuropeModal('palace');
+              }
+            }
+          }
+        } else if (entered) {
+          if (activeEpisodeId === 'livingstone' && colonialPort) {
+            if (entered === 'ship') {
+              audio.playSteamWhistle();
+              waterfrontBar.close();
+              setSceneMode('overworld');
+              restorePauseAfterModal();
+              syncHud();
+            } else if (entered === 'home') {
+              const res = restAndRecover(
+                expedition.state.health ?? createInitialExplorerHealth(),
+                expedition.inventory,
+                clock,
+                'port',
+              );
+              if (res.ok) {
+                expedition.state.inventory = expedition.inventory.getState();
+                audio.playRestHeal();
+                hud.showToast('HARBOR INN', res.message, 'discovery');
+              } else {
+                audio.playHazard();
+                hud.showToast('HARBOR INN', res.error ?? res.message, 'hazard');
+              }
+              colonialPort.resetAtBuilding('home');
+              syncHud();
+            } else {
+              colonialPort.resetAtBuilding(entered);
+              portModal.open(entered === 'outfit' ? 'trade' : entered === 'pub' ? 'travel' : 'save');
+              syncHud();
+            }
+          } else {
+            lastEuropeBuilding = entered;
+            openEuropeModal(entered);
+          }
         }
       }
-      renderer.updateWaterfrontScene(waterfront.state, interiorElapsed);
-      waterfrontBar.update(waterfront.state);
+      renderer.updateWaterfrontScene(wf.state, interiorElapsed);
+      waterfrontBar.update(wf.state);
       renderer.render(dt);
     }
 
@@ -1586,6 +2727,9 @@ async function bootstrap(): Promise<void> {
     window.removeEventListener('resize', onResize);
     input.dispose();
     titleScreen.dispose();
+    expeditionEndModal.dispose();
+    portModal.dispose();
+    packModal.dispose();
     waterfrontBar.dispose();
     villageBar.dispose();
     europeModal.dispose();

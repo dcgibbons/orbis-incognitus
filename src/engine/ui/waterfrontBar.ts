@@ -6,18 +6,33 @@ export interface WaterfrontBarCallbacks {
   onSetSail?(): void;
 }
 
-const BUILDING_BUTTONS: ReadonlyArray<{
+interface BuildingButtonDef {
   id: WaterfrontBuildingId;
   label: string;
   walkTitle: string;
   promptLabel: string;
-}> = [
-  { id: 'ship', label: 'Ship', walkTitle: 'Walk to Flagship Pier', promptLabel: 'Board Flagship' },
-  { id: 'outfit', label: 'Outfitters', walkTitle: 'Walk to Royal Outfitter', promptLabel: 'Enter Royal Outfitter' },
-  { id: 'palace', label: 'Palace', walkTitle: 'Walk to Royal Palace', promptLabel: 'Enter Royal Palace' },
-  { id: 'home', label: 'Home', walkTitle: "Walk to Governor's Home", promptLabel: "Enter Governor's Home" },
-  { id: 'pub', label: 'Pub', walkTitle: 'Walk to Harbor Tavern', promptLabel: 'Enter Harbor Tavern' },
+  enterLabel: string;
+}
+
+const SEVILLE_BUTTONS: ReadonlyArray<BuildingButtonDef> = [
+  { id: 'ship', label: 'Ship', walkTitle: 'Walk to Flagship Pier', promptLabel: 'Board Flagship', enterLabel: 'Board' },
+  { id: 'outfit', label: 'Outfitters', walkTitle: 'Walk to Royal Outfitter', promptLabel: 'Enter Royal Outfitter', enterLabel: 'Enter' },
+  { id: 'palace', label: 'Palace', walkTitle: 'Walk to Royal Palace', promptLabel: 'Enter Royal Palace', enterLabel: 'Enter' },
+  { id: 'home', label: 'Home', walkTitle: "Walk to Governor's Home", promptLabel: "Enter Governor's Home", enterLabel: 'Enter' },
+  { id: 'pub', label: 'Pub', walkTitle: 'Walk to Harbor Tavern', promptLabel: 'Enter Harbor Tavern', enterLabel: 'Enter' },
 ];
+
+const ZANZIBAR_BUTTONS: ReadonlyArray<BuildingButtonDef> = [
+  { id: 'ship', label: 'Steamer Pier', walkTitle: 'Walk to Steamer Pier', promptLabel: 'Return to Interior', enterLabel: 'Depart' },
+  { id: 'outfit', label: 'Outfitter', walkTitle: 'Walk to Outfitter', promptLabel: 'Enter Outfitter', enterLabel: 'Enter' },
+  { id: 'palace', label: 'Society Hall', walkTitle: 'Walk to Society Hall', promptLabel: 'Enter Society Hall', enterLabel: 'Enter' },
+  { id: 'home', label: 'Harbor Inn', walkTitle: 'Walk to Harbor Inn', promptLabel: 'Enter Harbor Inn', enterLabel: 'Enter' },
+  { id: 'pub', label: 'Ticket Office', walkTitle: 'Walk to Ticket Office', promptLabel: 'Enter Ticket Office', enterLabel: 'Enter' },
+];
+
+function getButtonDefs(theme?: 'seville' | 'zanzibar'): ReadonlyArray<BuildingButtonDef> {
+  return theme === 'zanzibar' ? ZANZIBAR_BUTTONS : SEVILLE_BUTTONS;
+}
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -30,21 +45,28 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-function getPromptLabel(id: WaterfrontBuildingId, state: WaterfrontState): string {
-  const def = BUILDING_BUTTONS.find((b) => b.id === id);
-  if (def) return def.promptLabel;
+function getPromptMeta(
+  id: WaterfrontBuildingId,
+  state: WaterfrontState,
+): { promptLabel: string; enterLabel: string } {
+  const def = getButtonDefs(state.theme).find((b) => b.id === id);
+  if (def) return { promptLabel: def.promptLabel, enterLabel: def.enterLabel };
   const building = state.buildings.find((b) => b.id === id);
-  return building ? `Enter ${building.label}` : 'Enter Building';
+  return {
+    promptLabel: building ? `Enter ${building.label}` : 'Enter Building',
+    enterLabel: id === 'ship' ? (state.theme === 'zanzibar' ? 'Depart' : 'Board') : 'Enter',
+  };
 }
 
 /**
- * Compact bottom-docked bar for the walkable Spain waterfront quay.
+ * Compact bottom-docked bar for walkable waterfront quays (Seville / Zanzibar).
  * Built strictly with safe DOM APIs (no innerHTML).
  */
 export class WaterfrontBar {
   private readonly root: HTMLElement;
   private readonly callbacks: WaterfrontBarCallbacks;
 
+  private readonly titleEl: HTMLElement;
   private readonly promptWrapEl: HTMLElement;
   private readonly promptTextEl: HTMLElement;
   private readonly enterBtn: HTMLButtonElement;
@@ -77,12 +99,12 @@ export class WaterfrontBar {
 
     // Quick-jump buttons + Return to Sea / Set Sail
     const mainRow = createEl('div', 'waterfront-bar-row');
-    const titleEl = createEl('span', 'waterfront-bar-title', 'Seville Quay');
+    this.titleEl = createEl('span', 'waterfront-bar-title', 'Seville Quay');
     const jumps = createEl('div', 'waterfront-bar-jumps');
     jumps.setAttribute('role', 'group');
     jumps.setAttribute('aria-label', 'Waterfront buildings');
 
-    for (const def of BUILDING_BUTTONS) {
+    for (const def of SEVILLE_BUTTONS) {
       const btn = createEl('button', 'hud-btn waterfront-bar-btn', def.label);
       btn.type = 'button';
       btn.title = def.walkTitle;
@@ -93,7 +115,7 @@ export class WaterfrontBar {
 
     this.hintEl = createEl('span', 'waterfront-bar-hint hud-mono', 'WASD / Click quay to walk');
 
-    mainRow.append(titleEl, jumps, this.hintEl);
+    mainRow.append(this.titleEl, jumps, this.hintEl);
     this.root.append(this.promptWrapEl, mainRow);
     host.appendChild(this.root);
   }
@@ -107,10 +129,22 @@ export class WaterfrontBar {
   public update(state: WaterfrontState): void {
     this.nearbyBuilding = state.nearbyBuilding;
 
+    const isZanzibar = state.theme === 'zanzibar';
+    const quayTitle = isZanzibar ? (state.portName ?? 'Zanzibar Quay') : 'Seville Quay';
+    this.titleEl.textContent = quayTitle;
+    this.root.setAttribute('aria-label', `${quayTitle} navigation`);
+
+    for (const def of getButtonDefs(state.theme)) {
+      const btn = this.buildingButtons.get(def.id);
+      if (!btn) continue;
+      btn.textContent = def.label;
+      btn.title = def.walkTitle;
+    }
+
     if (state.nearbyBuilding) {
-      const prompt = getPromptLabel(state.nearbyBuilding, state);
-      this.promptTextEl.textContent = prompt;
-      this.enterBtn.textContent = state.nearbyBuilding === 'ship' ? 'Board' : 'Enter';
+      const meta = getPromptMeta(state.nearbyBuilding, state);
+      this.promptTextEl.textContent = meta.promptLabel;
+      this.enterBtn.textContent = meta.enterLabel;
       this.promptWrapEl.hidden = false;
       this.hintEl.hidden = true;
     } else {

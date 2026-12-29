@@ -68,9 +68,51 @@ Complete single-day build from empty workspace to a clean-room, deployed TypeScr
 
 ---
 
-## Episode II: Livingstone (`1890–1895`)
+## Episode II: Livingstone (`1890–1895`) — 2026-12-28
 
-*TBD — not yet started.*
+Full solo Victorian interior exploration build (MVP + Option A), generative procedural WebAudio & music engine for both Episodes I & II, Episode I & II polish pass (Observer Mode town fix, interior footsteps, Episode II save persistence, clean-room Americas map for Episode I, build/CI cleanup).
+
+### Grand Total Summary
+
+| Metric | Coordinator *(delta)* | 4 Swarm Workers | **Grand Total** |
+| :--- | ---: | ---: | ---: |
+| **Conversations** | 1 | 4 | **5** |
+| **API Turns** | 85 | 43 | **128** |
+| **Fresh Input Tokens** | 1,550,423 | 419,415 | **1,969,838** |
+| **Cache Read Tokens** | 23,516,043 | 3,065,764 | **26,581,807** |
+| **Output Tokens** | 165,630 | 135,743 | **301,373** |
+| **Non-Cached Total** *(fresh + output)* | 1,716,053 | 555,158 | **2,271,211** |
+| **Gross Total** *(incl. cache reads)* | 25,232,096 | 3,620,922 | **28,853,018** |
+
+- **Overall prompt cache hit rate:** **93.1%** (`26,581,807` of `28,551,645` prompt tokens served from cache).
+
+### Breakdown by Model
+
+| Model / Role | Turns | Fresh Input | Cache Read | Output | Non-Cached | Gross Total |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Gemini Neon High** *(planning & design)* | 21 | 632,837 | 4,171,975 | 39,872 | 672,709 | 4,844,684 |
+| **Gemini Helium High** *(execution & swarm workers)* | 106 | 1,334,924 | 21,897,024 | 256,713 | 1,591,637 | 23,488,661 |
+| **Context Compaction** *(checkpoint)* | 1 | 2,077 | 512,808 | 4,788 | 6,865 | 519,673 |
+| **Total** | **128** | **1,969,838** | **26,581,807** | **301,373** | **2,271,211** | **28,853,018** |
+
+### Breakdown by Workstream / Agent
+
+| Phase / Workstream | Agent | Turns | Fresh Input | Cache Read | Output | Non-Cached | Gross Total |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Coordination, Integration & Polish** | Coordinator *(delta)* | 85 | 1,550,423 | 23,516,043 | 165,630 | 1,716,053 | 25,232,096 |
+| Full WebAudio & Procedural Music Engine | `audio-full` | 5 | 69,027 | 143,231 | 33,861 | 102,888 | 246,119 |
+| Episode II Health, Barter, Rumors & Travel Sim | `sim-ep2` | 17 | 131,488 | 1,323,728 | 42,180 | 173,668 | 1,497,396 |
+| Zanzibar Port Quay, Field Sites & Route Arcs 3D | `render-ep2` | 13 | 136,268 | 1,120,639 | 34,912 | 171,180 | 1,291,819 |
+| Episode II Modals, Village Bar & HUD Wiring | `ui-ep2` | 8 | 82,632 | 478,166 | 24,790 | 107,422 | 585,588 |
+
+### What Episode II & Polish Pass Delivered
+
+- **Episode II: *Livingstone* (`1890–1895`)** — clean-room Africa-inspired `256×256` interior, 5 coastal/river hubs (`Zanzibar Quay`, `Port Mombasa`, `Cape Landing`, `Congo River Depot`, `Great Rift Station`), 12 discoverable `FieldSite` pickups, solo HP/fever survival, canoe portage, item-in-hand barter, 3-tier rumor graph, fast-travel routes, cache huts, Royal Geographical Society victory
+- **Procedural WebAudio & Generative Music** — global unlock, resume queue, limiter, distinct Episode I & II arrangements + ambient beds, and walkable interior footsteps
+- **Episode I & II Polish Pass** — Observer Mode autonomous village visits & Seville return loop, Episode II `SaveSnapshotV1` persistence (`fieldSites`, `rumorGraph`, `livingstoneMeta`), auto-enter colonial ports (`hubEntered` with hysteresis), clean-room **Americas & Caribbean** silhouette for *Western Sea (1492)*, sourcemaps disabled (`-3.6 MB`), and split `build`/`deploy` GitHub Pages workflow
+- **87 passing unit tests** across 6 Vitest suites
+
+*Note: Counts reflect transcript totals captured immediately before writing this update to `docs/USAGE.md` (exact coordinator delta since `2026-12-29T00:11:19Z` plus the 4 Episode II swarm workers).*
 
 ---
 
