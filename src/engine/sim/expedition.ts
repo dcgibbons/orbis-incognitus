@@ -153,6 +153,7 @@ export class ExpeditionController {
     journal: ClueJournal,
     clock: SimulationClock,
     rng?: SeededRng,
+    options?: { skipInitialScan?: boolean },
   ) {
     this.world = world;
     this.def = def;
@@ -203,10 +204,20 @@ export class ExpeditionController {
         : undefined,
     };
 
-    this.revealAroundParty();
-    this.recordExploredMacroTile(Math.floor(this.state.x), Math.floor(this.state.y));
-    this.checkDiscoveries(Math.floor(this.state.x), Math.floor(this.state.y));
-    this.markCurrentHubVisited();
+    if (!options?.skipInitialScan) {
+      this.revealAroundParty();
+      this.recordExploredMacroTile(Math.floor(this.state.x), Math.floor(this.state.y));
+      this.checkDiscoveries(Math.floor(this.state.x), Math.floor(this.state.y));
+      this.markCurrentHubVisited();
+    }
+  }
+
+  public syncClockCursor(): void {
+    this.lastTotalWeeks = this.clock.getState().totalWeeks;
+  }
+
+  public canBoardNearbyShip(): boolean {
+    return this.state.mode !== 'ship' && this.findBoardableShip(this.state.x, this.state.y) !== null;
   }
 
   public markCurrentHubVisited(): void {
@@ -1241,6 +1252,10 @@ export class ExpeditionController {
     this.lastAlertMsg = '';
     this.activeEncounter = null;
     this.lastAutoEnteredSettlementId = null;
+    this.madeLandfall = false;
+    this.stillSeconds = 0;
+    this.spottedVillageIds.clear();
+    this.demoMode = false;
     this.lastTotalWeeks = this.clock.getState().totalWeeks;
 
     this.state.x = next.x;
@@ -1345,7 +1360,20 @@ export class ExpeditionController {
       return { allowed: false, nextMode: this.state.mode };
     }
 
-    // Currently on land or canoe
+    // Currently on land or canoe: check boardable ship before canoe transition
+    if (toWater && toDef.passableShip) {
+      const ship = this.findBoardableShip(fromX, fromY);
+      if (ship && ship.cargo && ship.cargo.ships > 0) {
+        return { allowed: true, nextMode: 'ship', boardingShip: ship };
+      }
+      if (!this.hasItemTag('canoe')) {
+        return {
+          allowed: false,
+          nextMode: this.state.mode,
+          blockedAlert: 'Cannot board a ship from this terrain.',
+        };
+      }
+    }
     if (this.hasItemTag('canoe')) {
       const canCanoe =
         toDef.category === 'river' ||
@@ -1354,17 +1382,6 @@ export class ExpeditionController {
       if (canCanoe) {
         return { allowed: true, nextMode: 'canoe' };
       }
-    }
-    if (toWater && toDef.passableShip) {
-      const ship = this.findBoardableShip(fromX, fromY);
-      if (!ship || !ship.cargo || ship.cargo.ships <= 0) {
-        return {
-          allowed: false,
-          nextMode: this.state.mode,
-          blockedAlert: 'Cannot board a ship from this terrain.',
-        };
-      }
-      return { allowed: true, nextMode: 'ship', boardingShip: ship };
     }
     if (toDef.passableLand) {
       return { allowed: true, nextMode: 'land' };
@@ -1646,6 +1663,30 @@ export class ExpeditionController {
           this.inventory.raw.men,
         );
         if (this.usesHubAndHealthRules() && this.state.health) {
+          if (hazard.shipLost && this.isBeforeIceMode() && this.state.mode === 'ship') {
+            this.inventory.spendShips(1);
+            this.state.inventory = this.inventory.getState();
+            const message = hazard.message ?? 'Your research vessel was lost in shoals!';
+            this.journal.addEntry({
+              dateLabel: this.clock.getDateLabel(),
+              category: 'hazard',
+              title: 'VESSEL LOST',
+              detail: message,
+              x: this.stepToX,
+              y: this.stepToY,
+            });
+            this.events.emit({
+              type: 'hazard',
+              message,
+              x: this.stepToX,
+              y: this.stepToY,
+              casualties: 0,
+            });
+            if (this.inventory.raw.ships <= 0) {
+              this.triggerReturnSummary('expedition_lost');
+              break;
+            }
+          }
           if (hazard.casualties > 0) {
             const baseRaw =
               terrainId === TerrainId.MOUNTAIN

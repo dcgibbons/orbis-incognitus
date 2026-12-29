@@ -220,6 +220,7 @@ export class DioramaRenderer {
   private month: number;
   private bathymetryLens = false;
   private triangulated = false;
+  private lastShadowHalf = -1;
   private elapsedSeconds = 0;
 
   private pendingFullRebuild = false;
@@ -568,9 +569,14 @@ export class DioramaRenderer {
     this.pendingFullRebuild = false;
   }
 
-  setWorld(world: WorldQueryLike, gameDef: GameDefinition): void {
+  setWorld(
+    world: WorldQueryLike,
+    gameDef: GameDefinition,
+    options?: { bathymetryLens?: boolean },
+  ): void {
     this.world = world;
     this.gameDef = gameDef;
+    if (options?.bathymetryLens !== undefined) this.bathymetryLens = options.bathymetryLens;
     this.cameraController.setWorldBounds(world.width, world.height);
     this.buildTabletopEnvironment(world, gameDef);
     this.rebuildAllChunks();
@@ -772,11 +778,14 @@ export class DioramaRenderer {
     const shadowHalf = Math.max(30, Math.min(220, dist * 0.72));
     this.sunLight.position.set(focus.x + 110, 175, focus.z + 80);
     this.sunLight.target.position.set(focus.x, 0, focus.z);
-    this.sunLight.shadow.camera.left = -shadowHalf;
-    this.sunLight.shadow.camera.right = shadowHalf;
-    this.sunLight.shadow.camera.top = shadowHalf;
-    this.sunLight.shadow.camera.bottom = -shadowHalf;
-    this.sunLight.shadow.camera.updateProjectionMatrix();
+    if (Math.abs(shadowHalf - this.lastShadowHalf) > 0.5) {
+      this.lastShadowHalf = shadowHalf;
+      this.sunLight.shadow.camera.left = -shadowHalf;
+      this.sunLight.shadow.camera.right = shadowHalf;
+      this.sunLight.shadow.camera.top = shadowHalf;
+      this.sunLight.shadow.camera.bottom = -shadowHalf;
+      this.sunLight.shadow.camera.updateProjectionMatrix();
+    }
 
     if (this.hazardPulseRemaining > 0) {
       const t = this.hazardPulseRemaining / this.hazardPulseDuration;

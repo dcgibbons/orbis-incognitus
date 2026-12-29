@@ -1,7 +1,7 @@
 import type { ExpeditionReturnSummary } from '../types.ts';
 
 export interface ReturnModalCallbacks {
-  onSetSailAgain(): void;
+  onSetSailAgain(): boolean | void;
   onClose(): void;
 }
 
@@ -94,8 +94,9 @@ export class ReturnModal {
     this.sailBtn = createEl('button', 'hud-btn hud-btn-primary', 'Set Sail Again');
     this.sailBtn.type = 'button';
     this.sailBtn.addEventListener('click', () => {
-      this.close();
-      this.callbacks.onSetSailAgain();
+      if (this.callbacks.onSetSailAgain() !== false) {
+        this.close();
+      }
     });
 
     footer.append(this.inspectBtn, this.sailBtn);

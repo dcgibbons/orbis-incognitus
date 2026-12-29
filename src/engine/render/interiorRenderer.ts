@@ -2269,7 +2269,45 @@ export class InteriorDioramaRenderer {
         winR.position.set(0.82, h * 0.64, 1.12);
         g.add(body, roof, door, winL, winR);
       }
+      const signMat = res.mat(
+        new THREE.SpriteMaterial({
+          map: res.tex(createSignLabelTexture(b.label, b.colorHex)),
+          transparent: true,
+          depthWrite: false,
+        }),
+      );
+      const sign = new THREE.Sprite(signMat);
+      sign.position.set(0, b.id === 'palace' ? 4.15 : b.id === 'ship' ? 2.55 : 3.45, 0);
+      sign.scale.set(3.4, 0.85, 1);
+      g.add(sign);
+
+      const doorOffsetZ = b.id === 'ship' ? 0.95 : b.id === 'palace' ? 1.65 : 1.25;
+      const ringGeo = res.geo(new THREE.RingGeometry(b.radius * 0.62, b.radius * 0.86, 24));
+      ringGeo.rotateX(-Math.PI / 2);
+      const ringMat = res.mat(
+        new THREE.MeshBasicMaterial({
+          color: 0xe6c57a,
+          transparent: true,
+          opacity: 0.45,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide,
+        }),
+      );
+      const ring = new THREE.Mesh(ringGeo, ringMat);
+      ring.position.set(0, 0.03, doorOffsetZ);
+      g.add(ring);
+
       this.waterfrontEnvGroup.add(g);
+      this.waterfrontBuildings.push({
+        id: b.id,
+        x: b.x,
+        z: b.z,
+        radius: b.radius,
+        ring,
+        ringMat,
+        lanternMat: null,
+      });
     }
   }
 

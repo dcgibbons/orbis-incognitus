@@ -660,7 +660,8 @@ export class HudController {
     this.waterfrontBtn.hidden = !(snapshot.inEurope && snapshot.sceneMode === 'europe');
 
     const seasonLabel = SEASON_LABELS[snapshot.season] ?? snapshot.season;
-    this.dateEl.textContent = `${snapshot.monthName.toUpperCase()}. ${snapshot.year} · WK ${snapshot.week + 1} · ${seasonLabel}`;
+    const monthLabel = snapshot.monthName.toUpperCase().replace(/\.$/, '');
+    this.dateEl.textContent = `${monthLabel}. ${snapshot.year} · WK ${snapshot.week + 1} · ${seasonLabel}`;
     this.latEl.textContent = formatLatitude(snapshot.latitudeDeg);
     this.treasuryEl.textContent = `Bank: ${snapshot.treasuryGold.toLocaleString()}g`;
 

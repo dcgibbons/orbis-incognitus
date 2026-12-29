@@ -7,7 +7,6 @@
  * Boundary: zero Three.js or DOM imports.
  */
 
-import { KEYSTONE_RELIC } from '../../episodes/before-the-ice/definition.ts';
 import type { SeededRng } from '../core/rng.ts';
 import {
   FogLevel,
@@ -20,6 +19,15 @@ import {
 } from '../types.ts';
 import type { WorldMap } from '../world/worldMap.ts';
 import type { Inventory } from './inventory.ts';
+
+const DEFAULT_KEYSTONE_RELIC: InventoryItem = {
+  id: 'prime-keystone-first-dawn',
+  name: 'Precessional Keystone of First Dawn',
+  kind: 'relic',
+  weight: 5,
+  value: 1500,
+  tags: ['prime_keystone', 'relic'],
+};
 
 const GEAR_LABELS: Record<string, string> = {
   bathymetry: 'Echo-Sounder Bathymetry Charts',
@@ -126,25 +134,7 @@ export function recalcBeforeIceStatus(
 }
 
 function stampRumoredCircle(world: WorldMap, cx: number, cy: number, radius: number): void {
-  const { width, height, fog } = world.data;
-  const r2 = radius * radius;
-  let changed = false;
-  for (let dy = -radius; dy <= radius; dy++) {
-    const y = cy + dy;
-    if (y < 0 || y >= height) continue;
-    for (let dx = -radius; dx <= radius; dx++) {
-      if (dx * dx + dy * dy > r2) continue;
-      const x = ((cx + dx) % width + width) % width;
-      const idx = y * width + x;
-      if (fog[idx] < FogLevel.RUMORED) {
-        fog[idx] = FogLevel.RUMORED;
-        changed = true;
-      }
-    }
-  }
-  if (changed) {
-    world.markAllChunksDirty();
-  }
+  world.revealRadius(cx, cy, radius, FogLevel.RUMORED);
 }
 
 export interface ExcavateMegalithResult {
@@ -160,6 +150,7 @@ export function attemptExcavateMegalith(
   clock: ClockState,
   status: BeforeIceStatus,
   world: WorldMap,
+  keystoneItem: InventoryItem = DEFAULT_KEYSTONE_RELIC,
 ): ExcavateMegalithResult {
   if (site.decoded) {
     return { ok: false, message: `${site.name} has already been surveyed and decoded.` };
@@ -196,7 +187,7 @@ export function attemptExcavateMegalith(
   const wasTriangulated = status.triangulated;
 
   const rewardItem: InventoryItem = site.isPrimeSanctuary
-    ? { ...KEYSTONE_RELIC, tags: [...KEYSTONE_RELIC.tags] }
+    ? { ...keystoneItem, tags: [...keystoneItem.tags] }
     : {
         id: `tablet-${site.id}`,
         name: site.tabletName,

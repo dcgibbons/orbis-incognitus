@@ -35,9 +35,9 @@ export interface EuropeModalCallbacks {
   onOutfitterTrade(item: OutfitterItemKey, dir: 'buy' | 'sell', bundles?: number): OutfitterResult;
   onSetDifficulty(diff: DifficultyLevel): void;
   onSavePub(): { ok: boolean; savedAtIso?: string; error?: string };
-  onRestorePub(): { ok: boolean; error?: string };
+  onRestorePub(): Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onExportSave(): string;
-  onImportSave(jsonText: string): { ok: boolean; error?: string };
+  onImportSave(jsonText: string): Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onSetSail(): { ok: boolean; error?: string };
   onDiscoverAll?(): void;
   onToggleDemo?(next: boolean): void;
@@ -583,13 +583,17 @@ export class EuropeModal {
     this.pubRestoreBtn = createEl('button', 'hud-btn', 'Restore Last Pub Save');
     this.pubRestoreBtn.type = 'button';
     this.pubRestoreBtn.addEventListener('click', () => {
-      const res = this.callbacks.onRestorePub();
-      if (res.ok) {
-        this.pubBanner = { message: 'Restored last Pub save.', kind: 'success' };
-      } else {
-        this.pubBanner = { message: res.error || 'Failed to restore Pub save.', kind: 'error' };
-      }
-      this.refresh();
+      void (async () => {
+        const res = await this.callbacks.onRestorePub();
+        if (this.isOpen()) {
+          if (res.ok) {
+            this.pubBanner = { message: 'Restored last Pub save.', kind: 'success' };
+          } else {
+            this.pubBanner = { message: res.error || 'Failed to restore Pub save.', kind: 'error' };
+          }
+          this.refresh();
+        }
+      })();
     });
 
     this.pubExportBtn = createEl('button', 'hud-btn', 'Export Save (.json)');
@@ -697,11 +701,11 @@ export class EuropeModal {
     this.outfitBanner = null;
     this.homeBanner = null;
     this.shipBanner = null;
-    this.applyTabVisibility();
-    this.refresh();
-
+    this.pubBanner = null;
     this.openState = true;
     this.backdrop.hidden = false;
+    this.applyTabVisibility();
+    this.refresh();
 
     if (this.tabListEl.hidden) {
       this.closeBtn.focus();
@@ -712,6 +716,7 @@ export class EuropeModal {
   }
 
   public refresh(): void {
+    if (!this.openState) return;
     const state = this.callbacks.getState();
     const c = state.campaign;
     const inv = state.inventory;
@@ -1186,16 +1191,21 @@ export class EuropeModal {
     if (!file) return;
     try {
       const text = await file.text();
-      const res = this.callbacks.onImportSave(text);
-      if (res.ok) {
-        this.pubBanner = { message: `Imported "${file.name}".`, kind: 'success' };
-      } else {
-        this.pubBanner = { message: res.error || 'Invalid save file.', kind: 'error' };
+      const res = await this.callbacks.onImportSave(text);
+      if (this.isOpen()) {
+        if (res.ok) {
+          this.pubBanner = { message: `Imported "${file.name}".`, kind: 'success' };
+        } else {
+          this.pubBanner = { message: res.error || 'Invalid save file.', kind: 'error' };
+        }
+        this.refresh();
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to read save file.';
-      this.pubBanner = { message: msg, kind: 'error' };
+      if (this.isOpen()) {
+        const msg = err instanceof Error ? err.message : 'Failed to read save file.';
+        this.pubBanner = { message: msg, kind: 'error' };
+        this.refresh();
+      }
     }
-    this.refresh();
   }
 }

@@ -87,12 +87,12 @@ export function computeCarryLoad(pool: CargoPool): number {
   return pool.foodWeeks * 2 + pool.goods + Math.ceil(pool.gold / 10);
 }
 
-function hasAdjacentWalkableLand(
+function findAdjacentWalkableLand(
   world: WorldMap,
   x: number,
   y: number,
   def?: GameDefinition,
-): boolean {
+): { x: number; y: number } | null {
   const cx = Math.floor(world.normalizeX(x));
   const cy = Math.max(0, Math.min(world.height - 1, Math.floor(y)));
   for (let dy = -1; dy <= 1; dy++) {
@@ -103,15 +103,25 @@ function hasAdjacentWalkableLand(
       if (!world.inBounds(nx, ny)) continue;
       const tid = world.getTerrain(nx, ny);
       if (isWaterTile(tid) || tid === TerrainId.MOUNTAIN) continue;
+      const wx = Math.floor(world.normalizeX(nx));
       if (def) {
         const tDef = def.terrains[tid];
-        if (tDef && tDef.passableLand) return true;
+        if (tDef && tDef.passableLand) return { x: wx, y: ny };
       } else {
-        return true;
+        return { x: wx, y: ny };
       }
     }
   }
-  return false;
+  return null;
+}
+
+function hasAdjacentWalkableLand(
+  world: WorldMap,
+  x: number,
+  y: number,
+  def?: GameDefinition,
+): boolean {
+  return findAdjacentWalkableLand(world, x, y, def) !== null;
 }
 
 function findClosestStorageStructure(
@@ -143,6 +153,19 @@ function nextCacheId(world: WorldMap): string {
     }
   }
   return `cache-${maxN + 1}`;
+}
+
+function nextShipId(world: WorldMap): string {
+  let maxN = 0;
+  for (const s of world.data.structures) {
+    if (s.id.startsWith('ship-')) {
+      const n = Number.parseInt(s.id.slice(5), 10);
+      if (Number.isFinite(n) && n > maxN) {
+        maxN = n;
+      }
+    }
+  }
+  return `ship-${maxN + 1}`;
 }
 
 export function getTransferContext(
@@ -255,10 +278,11 @@ export function applyTransfer(
     nextTarget.goods > 0 ||
     nextTarget.gold > 0;
 
+  const nextToLand = hasAdjacentWalkableLand(world, state.x, state.y);
   if (
     onWater &&
-    (targetKind === 'NEW_CACHE' || targetKind === 'ANCHOR_SHIP') &&
-    leavingCargo
+    leavingCargo &&
+    (targetKind === 'NEW_CACHE' || (targetKind === 'ANCHOR_SHIP' && !nextToLand))
   ) {
     return {
       ok: false,
@@ -321,7 +345,7 @@ export function applyTransfer(
     };
   }
 
-  if (targetKind === 'SHIP' && nextTarget.ships > 0) {
+  if ((targetKind === 'SHIP' || targetKind === 'ANCHOR_SHIP') && nextTarget.ships > 0) {
     const shipCap = computeCarryCapacity(
       nextTarget.men,
       nextTarget.bearers,
@@ -363,6 +387,44 @@ export function applyTransfer(
       world.addStructure(cache);
       resultStructureId = id;
       structuresChanged = true;
+    }
+  } else if (targetKind === 'ANCHOR_SHIP' && !existing) {
+    if (!isCargoPoolEmpty(nextTarget)) {
+      if (nextTarget.ships > 0) {
+        const id = nextShipId(world);
+        const ship: Structure = {
+          id,
+          kind: 'SHIP',
+          x: Math.floor(world.normalizeX(state.x)),
+          y: Math.max(0, Math.min(world.height - 1, Math.floor(state.y))),
+          label: 'Anchored Fleet',
+          allowsStorage: true,
+          unattendedWeeks: 0,
+          cargo: { ...nextTarget },
+        };
+        world.addStructure(ship);
+        state.anchoredShipId = state.anchoredShipId ?? id;
+        resultStructureId = id;
+        structuresChanged = true;
+      } else {
+        const landPt = findAdjacentWalkableLand(world, state.x, state.y) ?? {
+          x: Math.floor(world.normalizeX(state.x)),
+          y: Math.max(0, Math.min(world.height - 1, Math.floor(state.y))),
+        };
+        const id = nextCacheId(world);
+        const cache: Structure = {
+          id,
+          kind: 'CACHE',
+          x: landPt.x,
+          y: landPt.y,
+          label: 'Shore Cache',
+          allowsStorage: true,
+          cargo: { ...nextTarget },
+        };
+        world.addStructure(cache);
+        resultStructureId = id;
+        structuresChanged = true;
+      }
     }
   } else if (existing) {
     if (existing.kind === 'CACHE' && isCargoPoolEmpty(nextTarget)) {

@@ -309,4 +309,133 @@ describe('Episode III: Before the Ice — Celestial Windows, Triangulation & Con
       journal.getEntries().some((e) => e.title.includes(anatolia.name.toUpperCase())),
     ).toBe(true);
   });
+
+  it('protects Star-Tablets and Precessional Keystone from accidental port sale', async () => {
+    const { evaluatePortSale } = await import('../src/engine/sim/barterItems.ts');
+    const { KEYSTONE_RELIC } = await import('../src/episodes/before-the-ice/definition.ts');
+    const inv = new Inventory(BEFORE_THE_ICE_DEF.startingInventory);
+    inv.addItem({ ...KEYSTONE_RELIC, tags: [...KEYSTONE_RELIC.tags] });
+    const resKey = evaluatePortSale(KEYSTONE_RELIC, inv);
+    expect(resKey.accepted).toBe(false);
+    expect(inv.raw.items.some((i) => i.tags.includes('prime_keystone'))).toBe(true);
+
+    const tablet = {
+      id: 'tab-test',
+      name: 'Tablet of the Pillar Sky',
+      kind: 'clue_item' as const,
+      weight: 1,
+      value: 250,
+      tags: ['star_tablet', 'relic'],
+    };
+    inv.addItem(tablet);
+    const resTab = evaluatePortSale(tablet, inv);
+    expect(resTab.accepted).toBe(false);
+    expect(inv.raw.items.some((i) => i.id === 'tab-test')).toBe(true);
+  });
+
+  it('validates carry capacity when selling men at Outfitter', () => {
+    const campaign = new CampaignController('journeyman');
+    const inv = {
+      men: 10,
+      bearers: 0,
+      foodWeeks: 250,
+      goods: 250,
+      gold: 0,
+      ships: 1,
+      items: [],
+      equippedItemId: null,
+    };
+    campaign['state'].inEurope = true;
+    const res = campaign.executeOutfitterTrade('men', 'sell', inv, 9);
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain('weight');
+  });
+
+  it('rejects cross-episode save imports when worldMeta.episodeId mismatches', async () => {
+    const data = await loadBeforeIceWorld({ mode: 'historical' });
+    const world = new WorldMap(data);
+    const events = new EventBus<EngineEvent>();
+    const journal = new ClueJournal();
+    const clock = new SimulationClock(1920, 1939, 4);
+    const campaign = new CampaignController('journeyman');
+    const exp = new ExpeditionController(world, BEFORE_THE_ICE_DEF, events, journal, clock);
+
+    const snap = createSaveSnapshot({
+      world,
+      worldMode: 'historical',
+      seed: ANCIENT_WORLD_SEED,
+      episodeId: 'before-the-ice',
+      clock,
+      expedition: exp,
+      campaign,
+      journal,
+    });
+    const wrongEp = applySaveSnapshot(snap, {
+      world,
+      clock,
+      expedition: exp,
+      campaign,
+      journal,
+      expectedEpisodeId: 'columbus',
+    });
+    expect(wrongEp.ok).toBe(false);
+    expect(wrongEp.error).toContain('before-the-ice');
+
+    // Malformed snapshot missing worldMeta must return { ok: false }, never throw
+    const missingMeta = applySaveSnapshot(
+      { version: 1 } as Parameters<typeof applySaveSnapshot>[0],
+      { world, clock, expedition: exp, campaign, journal },
+    );
+    expect(missingMeta.ok).toBe(false);
+  });
+
+  it('skips startup discovery side effects when skipInitialScan is set and accepts predecodedFog', async () => {
+    const data = await loadBeforeIceWorld({ mode: 'historical' });
+    const world = new WorldMap(data);
+    const initialFog = new Uint8Array(world.data.fog);
+    const events = new EventBus<EngineEvent>();
+    const emitted: EngineEvent[] = [];
+    events.on('discovery', (ev) => emitted.push(ev));
+    const journal = new ClueJournal();
+    const clock = new SimulationClock(1920, 1939, 4);
+    const campaign = new CampaignController('journeyman');
+
+    const staged = new ExpeditionController(
+      world,
+      BEFORE_THE_ICE_DEF,
+      events,
+      journal,
+      clock,
+      undefined,
+      { skipInitialScan: true },
+    );
+    expect(emitted).toHaveLength(0);
+    expect(journal.getEntries()).toHaveLength(0);
+    expect(world.data.fog).toEqual(initialFog);
+
+    // Confirm predecodedFog works cleanly inside applySaveSnapshot
+    const snap = createSaveSnapshot({
+      world,
+      worldMode: 'historical',
+      seed: ANCIENT_WORLD_SEED,
+      episodeId: 'before-the-ice',
+      clock,
+      expedition: staged,
+      campaign,
+      journal,
+    });
+    const predecoded = new Uint8Array(world.data.fog.length);
+    predecoded[42] = 2;
+    const applied = applySaveSnapshot(snap, {
+      world,
+      clock,
+      expedition: staged,
+      campaign,
+      journal,
+      expectedEpisodeId: 'before-the-ice',
+      predecodedFog: predecoded,
+    });
+    expect(applied.ok).toBe(true);
+    expect(world.data.fog[42]).toBe(2);
+  });
 });

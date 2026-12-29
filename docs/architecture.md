@@ -4,7 +4,7 @@ Reusable TypeScript + Three.js tabletop exploration engine powering a three-epis
 
 1. **Episode I: Columbus (`1492–1540`)** — `src/episodes/columbus/` *(playable)*
 2. **Episode II: Livingstone (`1890–1895`)** — `src/episodes/livingstone/` *(playable)*
-3. **Episode III: Before the Ice (`c. 12,000 BCE`)** — `src/episodes/before-the-ice/` *(planned)*
+3. **Episode III: Before the Ice (`1920–1939`)** — `src/episodes/before-the-ice/` *(playable)*
 
 All shared contracts live in [`src/engine/types.ts`](../src/engine/types.ts).
 
@@ -21,8 +21,8 @@ All shared contracts live in [`src/engine/types.ts`](../src/engine/types.ts).
 flowchart TB
   subgraph Episodes["Episodes (src/episodes/)"]
     E1["I · Columbus (playable)"]
-    E2["II · Livingstone (planned)"]
-    E3["III · Before the Ice (planned)"]
+    E2["II · Livingstone (playable)"]
+    E3["III · Before the Ice (playable)"]
   end
 
   Contracts["Shared Contracts: src/engine/types.ts"]

@@ -14,16 +14,63 @@ import {
   type RumorNode,
   type Settlement,
 } from '../types.ts';
-import { VILLAGE_LOCAL_GOODS_CATALOG } from '../../episodes/livingstone/definition.ts';
 import type { WorldMap } from '../world/worldMap.ts';
 import type { Inventory } from './inventory.ts';
 import { querySettlementRumor } from './rumorGraph.ts';
+
+export interface LocalGoodsCatalogEntry {
+  id: string;
+  item: InventoryItem;
+  costGold: number;
+}
+
+const DEFAULT_LOCAL_GOODS_CATALOG: readonly LocalGoodsCatalogEntry[] = [
+  {
+    id: 'local-carving',
+    item: {
+      id: 'carving',
+      name: 'Carved Trade Idol',
+      kind: 'gift',
+      weight: 2,
+      value: 40,
+      tags: ['gift', 'art'],
+    },
+    costGold: 35,
+  },
+  {
+    id: 'local-herbs',
+    item: {
+      id: 'herbs',
+      name: 'Medicinal Herbs',
+      kind: 'gear',
+      weight: 1,
+      value: 35,
+      tags: ['medicine', 'botanical'],
+    },
+    costGold: 30,
+  },
+  {
+    id: 'local-cloth',
+    item: {
+      id: 'cloth',
+      name: 'Woven Trade Cloth',
+      kind: 'gift',
+      weight: 2,
+      value: 30,
+      tags: ['gift', 'cloth'],
+    },
+    costGold: 25,
+  },
+];
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
-const villageGoodsCache = new WeakMap<Settlement, LocalVillageGood[]>();
+const villageGoodsCache = new WeakMap<
+  Settlement,
+  { catalog: readonly LocalGoodsCatalogEntry[]; goods: LocalVillageGood[] }
+>();
 
 function cloneItem(item: InventoryItem, idOverride?: string): InventoryItem {
   return {
@@ -37,17 +84,17 @@ function makeChiefQuote(settlement: Settlement, willUnlockClue: boolean): string
   const code = settlement.cultureCode;
   if (willUnlockClue) {
     if (code >= CultureId.INCA) {
-      return '"A worthy tribute. Trade fairly and our elders will chart the high pass for you."';
+      return 'A worthy tribute. Trade fairly and our elders will chart the high pass for you.';
     }
     if (code >= CultureId.PUEBLO) {
-      return '"This pleases our council. Accept our offer and hear what the scouts found inland."';
+      return 'This pleases our council. Accept our offer and hear what the scouts found inland.';
     }
-    return '"Fine goods! Give us this and we will share the tale of the old road ahead."';
+    return 'Fine goods! Give us this and we will share the tale of the old road ahead.';
   }
   if (code >= CultureId.PUEBLO) {
-    return '"Our traders value what you carry. Here is a fair exchange from our stores."';
+    return 'Our traders value what you carry. Here is a fair exchange from our stores.';
   }
-  return '"We can use this in camp. Take our coin and grain for your journey."';
+  return 'We can use this in camp. Take our coin and grain for your journey.';
 }
 
 function checkItemEligibility(
@@ -220,6 +267,13 @@ export function evaluatePortSale(
       detail: `The Society clerk advises keeping your ${item.name} for the interior.`,
     };
   }
+  if (item.tags.includes('prime_keystone') || item.tags.includes('star_tablet')) {
+    return {
+      accepted: false,
+      headline: 'Protected Evidence',
+      detail: `Present your ${item.name} at the World Congress in London Quay rather than selling it.`,
+    };
+  }
 
   const removed = inventory.removeItem(item.id);
   if (!removed) {
@@ -361,17 +415,20 @@ export function acceptItemOffer(
  * Returns the deterministic 2–3 local trade goods stocked at a settlement.
  * Cached per settlement instance so sold flags persist cleanly across visits.
  */
-export function getVillageLocalGoods(settlement: Settlement): LocalVillageGood[] {
+export function getVillageLocalGoods(
+  settlement: Settlement,
+  catalog: readonly LocalGoodsCatalogEntry[] = DEFAULT_LOCAL_GOODS_CATALOG,
+): LocalVillageGood[] {
+  const list = catalog.length > 0 ? catalog : DEFAULT_LOCAL_GOODS_CATALOG;
   const cached = villageGoodsCache.get(settlement);
-  if (cached) return cached;
+  if (cached && cached.catalog === list) return cached.goods;
 
-  const catalog = VILLAGE_LOCAL_GOODS_CATALOG;
   const count = settlement.cultureCode >= CultureId.PUEBLO ? 3 : 2;
-  const startIdx = Math.abs(settlement.id * 3 + settlement.x) % catalog.length;
+  const startIdx = Math.abs(settlement.id * 3 + settlement.x) % list.length;
   const picked: LocalVillageGood[] = [];
 
   for (let i = 0; i < count; i++) {
-    const entry = catalog[(startIdx + i * 2) % catalog.length];
+    const entry = list[(startIdx + i * 2) % list.length];
     const priceJitter = ((settlement.id + i * 7) % 11) - 5;
     picked.push({
       id: `${entry.id}-s${settlement.id}`,
@@ -381,7 +438,7 @@ export function getVillageLocalGoods(settlement: Settlement): LocalVillageGood[]
     });
   }
 
-  villageGoodsCache.set(settlement, picked);
+  villageGoodsCache.set(settlement, { catalog: list, goods: picked });
   return picked;
 }
 
@@ -392,8 +449,9 @@ export function buyVillageLocalGood(
   settlement: Settlement,
   goodId: string,
   inventory: Inventory,
+  catalog?: readonly LocalGoodsCatalogEntry[],
 ): { ok: boolean; item?: InventoryItem; error?: string } {
-  const goods = getVillageLocalGoods(settlement);
+  const goods = getVillageLocalGoods(settlement, catalog);
   const entry = goods.find((g) => g.id === goodId);
   if (!entry) {
     return { ok: false, error: 'That trade good is not offered here.' };

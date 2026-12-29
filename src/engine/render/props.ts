@@ -477,6 +477,8 @@ export class WorldProps {
   }> = [];
   private lastBathymetryLens = false;
   private lastTriangulated = false;
+  private readonly collectedSiteIds = new Set<string>();
+  private readonly activeStructureIds = new Set<string>();
 
   private dummy = new THREE.Object3D();
   private tempColor = new THREE.Color();
@@ -503,6 +505,7 @@ export class WorldProps {
 
   setWorld(world: WorldQueryLike, gameDef: GameDefinition, fogEnabled: boolean, month: number): void {
     this.clearMeshes();
+    this.clearMegaliths();
 
     this.conifers = [];
     this.broadleafs = [];
@@ -1922,9 +1925,6 @@ export class WorldProps {
     for (const [ia, ib] of edges) {
       const ha = hubs[ia];
       const hb = hubs[ib];
-      if (world.data.wrapX && Math.abs(hb.x - ha.x) > width * 0.5) {
-        continue;
-      }
 
       const ax = Math.max(0, Math.min(width - 1, Math.floor(ha.x)));
       const ay = Math.max(0, Math.min(height - 1, Math.floor(ha.y)));
@@ -1934,24 +1934,16 @@ export class WorldProps {
       const surfA = Math.max(0.05, getTileSurfaceY(world.getTerrain(ax, ay), world.getElevation(ax, ay), ax, ay, false));
       const surfB = Math.max(0.05, getTileSurfaceY(world.getTerrain(bx, by), world.getElevation(bx, by), bx, by, false));
 
-      const mx = Math.max(0, Math.min(width - 1, Math.floor((ha.x + hb.x) * 0.5)));
+      const wrapDx = world.data.wrapX
+        ? ((hb.x - ha.x + width * 1.5) % width) - width * 0.5
+        : hb.x - ha.x;
+      const mx = Math.max(0, Math.min(width - 1, Math.floor(((ha.x + wrapDx * 0.5) % width + width) % width)));
       const my = Math.max(0, Math.min(height - 1, Math.floor((ha.y + hb.y) * 0.5)));
       const surfMid = Math.max(0.05, getTileSurfaceY(world.getTerrain(mx, my), world.getElevation(mx, my), mx, my, false));
 
       const dist = hubDistance(world, ha, hb);
       const apexBoost = Math.min(7.5, Math.max(1.3, dist * 0.14));
-      const startPt = new THREE.Vector3(ha.x, surfA + 0.34, ha.y);
-      const endPt = new THREE.Vector3(hb.x, surfB + 0.34, hb.y);
-      const ctrlPt = new THREE.Vector3(
-        (ha.x + hb.x) * 0.5,
-        Math.max(surfA, surfB, surfMid) + apexBoost,
-        (ha.y + hb.y) * 0.5,
-      );
-
-      const curve = new THREE.QuadraticBezierCurve3(startPt, ctrlPt, endPt);
-      const points = curve.getPoints(28);
-      const lineGeo = new THREE.BufferGeometry().setFromPoints(points);
-      this.routeGeos.push(lineGeo);
+      const apexY = Math.max(surfA, surfB, surfMid) + apexBoost;
 
       const isSteamer = ha.kind === 'PORT' && hb.kind === 'PORT';
       const baseOpacity = isSteamer ? 0.85 : 0.82;
@@ -1965,40 +1957,114 @@ export class WorldProps {
       });
       this.routeMats.push(lineMat);
 
-      const line = new THREE.Line(lineGeo, lineMat);
-      line.computeLineDistances();
-      this.routeLineGroup.add(line);
+      const lines = this.addWrappedBezierArc(
+        world,
+        this.routeLineGroup,
+        this.routeGeos,
+        lineMat,
+        ha.x,
+        surfA + 0.34,
+        ha.y,
+        hb.x,
+        surfB + 0.34,
+        hb.y,
+        apexY,
+        28,
+        true,
+      );
+      if (lines.length === 0) continue;
 
       const dotMat = isSteamer ? steamerAnchorMat : stationAnchorMat;
       const dotA = new THREE.Mesh(anchorGeo, dotMat);
-      dotA.position.copy(startPt);
+      dotA.position.set(ha.x, surfA + 0.34, ha.y);
       const dotB = new THREE.Mesh(anchorGeo, dotMat);
-      dotB.position.copy(endPt);
-      line.add(dotA, dotB);
+      dotB.position.set(hb.x, surfB + 0.34, hb.y);
+      lines[0].add(dotA);
+      lines[lines.length - 1].add(dotB);
 
-      this.routeArcs.push({
-        fromTx: ax,
-        fromTy: ay,
-        toTx: bx,
-        toTy: by,
-        line,
-        mat: lineMat,
-        baseOpacity,
-      });
+      for (const segLine of lines) {
+        this.routeArcs.push({
+          fromTx: ax,
+          fromTy: ay,
+          toTx: bx,
+          toTy: by,
+          line: segLine,
+          mat: lineMat,
+          baseOpacity,
+        });
+      }
     }
+  }
+
+  private addWrappedBezierArc(
+    world: WorldQueryLike,
+    targetGroup: THREE.Group,
+    geoStore: THREE.BufferGeometry[],
+    mat: THREE.LineBasicMaterial | THREE.LineDashedMaterial,
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number,
+    apexY: number,
+    segments: number,
+    dashed: boolean,
+  ): THREE.Line[] {
+    const wrapDx = world.data.wrapX
+      ? ((bx - ax + world.width * 1.5) % world.width) - world.width * 0.5
+      : bx - ax;
+    const start = new THREE.Vector3(ax, ay, az);
+    const end = new THREE.Vector3(ax + wrapDx, by, bz);
+    const mid = new THREE.Vector3((start.x + end.x) * 0.5, apexY, (start.z + end.z) * 0.5);
+    const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
+    const rawPts = curve.getPoints(segments);
+    const out: THREE.Line[] = [];
+    const emit = (pts: THREE.Vector3[]): void => {
+      if (pts.length < 2) return;
+      const geo = new THREE.BufferGeometry().setFromPoints(pts);
+      geoStore.push(geo);
+      const line = new THREE.Line(geo, mat);
+      if (dashed) line.computeLineDistances();
+      targetGroup.add(line);
+      out.push(line);
+    };
+
+    if (world.data.wrapX && Math.abs(bx - ax) > world.width * 0.5) {
+      let seg: THREE.Vector3[] = [];
+      for (const p of rawPts) {
+        const wx = ((p.x % world.width) + world.width) % world.width;
+        const wp = new THREE.Vector3(wx, p.y, p.z);
+        if (seg.length > 0 && Math.abs(wp.x - seg[seg.length - 1].x) > world.width * 0.5) {
+          emit(seg);
+          seg = [wp];
+        } else {
+          seg.push(wp);
+        }
+      }
+      emit(seg);
+    } else {
+      emit(rawPts);
+    }
+    return out;
   }
 
   private updateFieldSites(world: WorldQueryLike | null, fogEnabled: boolean, timeSeconds: number): void {
     if (this.animatedFieldSites.length === 0) return;
     const siteList = world?.data.fieldSites;
+    this.collectedSiteIds.clear();
+    if (siteList && siteList.length > 0) {
+      for (let j = 0; j < siteList.length; j++) {
+        if (siteList[j].collected) this.collectedSiteIds.add(siteList[j].id);
+      }
+    }
     for (let i = 0; i < this.animatedFieldSites.length; i++) {
       const entry = this.animatedFieldSites[i];
       if (!world) {
         entry.group.visible = false;
         continue;
       }
-      const dataSite = siteList?.find((s) => s.id === entry.id);
-      if (dataSite?.collected) {
+      if (this.collectedSiteIds.has(entry.id)) {
         entry.group.visible = false;
         continue;
       }
@@ -2177,6 +2243,10 @@ export class WorldProps {
 
   private updateBeacons(world: WorldQueryLike, fogEnabled: boolean, timeSeconds: number): void {
     if (this.beaconMesh) {
+      this.activeStructureIds.clear();
+      for (let sIdx = 0; sIdx < world.data.structures.length; sIdx++) {
+        this.activeStructureIds.add(world.data.structures[sIdx].id);
+      }
       for (let i = 0; i < this.beacons.length; i++) {
         const b = this.beacons[i];
         let show = b.kind === 'structure';
@@ -2194,7 +2264,7 @@ export class WorldProps {
           const m = world.data.goldMines[b.refIndex];
           show = Boolean(m && (m.discovered || !fogEnabled));
         } else if (b.kind === 'structure' && b.structureId) {
-          show = world.data.structures.some((st) => st.id === b.structureId);
+          show = this.activeStructureIds.has(b.structureId);
         }
         if (show && fogEnabled && world.getFog(b.tileX, b.tileY) === FogLevel.UNCHARTED) {
           show = false;
@@ -2467,18 +2537,26 @@ export class WorldProps {
         this.megalithMats.push(arcMat);
         for (const site of sites) {
           if (!site.decoded || site.isPrimeSanctuary) continue;
-          if (world.data.wrapX && Math.abs(prime.x - site.x) > world.width * 0.5) continue;
-          const start = new THREE.Vector3(site.x + 0.5, 0.9, site.y + 0.5);
-          const end = new THREE.Vector3(prime.x + 0.5, 1.2, prime.y + 0.5);
-          const mid = new THREE.Vector3(
-            (start.x + end.x) * 0.5,
-            Math.min(18, 4 + Math.hypot(end.x - start.x, end.z - start.z) * 0.14),
-            (start.z + end.z) * 0.5,
+          const wrapDx = world.data.wrapX
+            ? ((prime.x - site.x + world.width * 1.5) % world.width) - world.width * 0.5
+            : prime.x - site.x;
+          const dist = Math.hypot(wrapDx, prime.y - site.y);
+          const apexY = Math.min(18, 4 + dist * 0.14);
+          this.addWrappedBezierArc(
+            world,
+            this.triangulationGroup,
+            this.megalithGeos,
+            arcMat,
+            site.x + 0.5,
+            0.9,
+            site.y + 0.5,
+            prime.x + 0.5,
+            1.2,
+            prime.y + 0.5,
+            apexY,
+            32,
+            false,
           );
-          const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
-          const geo = new THREE.BufferGeometry().setFromPoints(curve.getPoints(32));
-          this.megalithGeos.push(geo);
-          this.triangulationGroup.add(new THREE.Line(geo, arcMat));
         }
       }
     }

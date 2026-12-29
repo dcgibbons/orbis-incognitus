@@ -64,7 +64,12 @@ function getPromptMeta(
   const building = state.buildings.find((b) => b.id === id);
   return {
     promptLabel: building ? `Enter ${building.label}` : 'Enter Building',
-    enterLabel: id === 'ship' ? (state.theme === 'zanzibar' ? 'Depart' : 'Board') : 'Enter',
+    enterLabel:
+      id === 'ship'
+        ? state.theme === 'zanzibar' || state.theme === 'london'
+          ? 'Depart'
+          : 'Board'
+        : 'Enter',
   };
 }
 
@@ -85,6 +90,7 @@ export class WaterfrontBar {
 
   private openState = false;
   private nearbyBuilding: WaterfrontBuildingId | null = null;
+  private lastSignature = '';
 
   constructor(host: HTMLElement, callbacks: WaterfrontBarCallbacks) {
     this.callbacks = callbacks;
@@ -132,15 +138,23 @@ export class WaterfrontBar {
 
   public open(state: WaterfrontState): void {
     this.openState = true;
+    this.lastSignature = '';
     this.root.hidden = false;
     this.update(state);
   }
 
   public update(state: WaterfrontState): void {
     this.nearbyBuilding = state.nearbyBuilding;
+    const sig = `${state.theme ?? 'seville'}|${state.portName ?? ''}|${state.nearbyBuilding ?? ''}`;
+    if (sig === this.lastSignature) return;
+    this.lastSignature = sig;
 
-    const isZanzibar = state.theme === 'zanzibar';
-    const quayTitle = isZanzibar ? (state.portName ?? 'Zanzibar Quay') : 'Seville Quay';
+    const quayTitle =
+      state.theme === 'zanzibar'
+        ? (state.portName ?? 'Zanzibar Quay')
+        : state.theme === 'london'
+          ? (state.portName ?? 'London Quay')
+          : 'Seville Quay';
     this.titleEl.textContent = quayTitle;
     this.root.setAttribute('aria-label', `${quayTitle} navigation`);
 

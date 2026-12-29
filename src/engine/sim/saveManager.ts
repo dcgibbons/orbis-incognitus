@@ -24,6 +24,7 @@ export interface CreateSaveArgs {
   world: WorldMap;
   worldMode: 'historical' | 'procedural';
   seed?: string;
+  episodeId?: string;
   clock: SimulationClock;
   expedition: ExpeditionController;
   campaign: CampaignController;
@@ -41,6 +42,8 @@ export interface ApplySaveArgs {
   campaign: CampaignController;
   journal: ClueJournal;
   rumorGraph?: RumorNode[];
+  expectedEpisodeId?: string;
+  predecodedFog?: Uint8Array;
 }
 
 function resolveStorage(storage?: StorageLike): StorageLike | null {
@@ -196,6 +199,7 @@ export function createSaveSnapshot(args: CreateSaveArgs): SaveSnapshotV1 {
       sourceLabel: world.data.sourceLabel,
       width: world.width,
       height: world.height,
+      ...(args.episodeId ? { episodeId: args.episodeId } : {}),
     },
     fogRle: encodeUint8Rle(world.data.fog),
     exploredMacroTiles: expedition.getExploredMacroTiles(),
@@ -240,15 +244,29 @@ export function applySaveSnapshot(
       error: 'Save dimensions do not match the active world map.',
     };
   }
-
-  let decodedFog: Uint8Array;
-  try {
-    decodedFog = decodeUint8Rle(snapshot.fogRle, args.world.data.fog.length);
-  } catch (err) {
+  if (
+    snapshot.worldMeta.episodeId &&
+    args.expectedEpisodeId &&
+    snapshot.worldMeta.episodeId !== args.expectedEpisodeId
+  ) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Failed to decode fog data.',
+      error: `Save file belongs to episode "${snapshot.worldMeta.episodeId}", not "${args.expectedEpisodeId}".`,
     };
+  }
+
+  let decodedFog: Uint8Array;
+  if (args.predecodedFog && args.predecodedFog.length === args.world.data.fog.length) {
+    decodedFog = args.predecodedFog;
+  } else {
+    try {
+      decodedFog = decodeUint8Rle(snapshot.fogRle, args.world.data.fog.length);
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to decode fog data.',
+      };
+    }
   }
 
   // Restore fog and mark all chunks dirty

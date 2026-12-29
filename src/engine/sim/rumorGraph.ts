@@ -29,26 +29,7 @@ function quadrantLabel(x: number, y: number, w: number, h: number): string {
  * without downgrading already explored/visible tiles.
  */
 function markRumoredArea(world: WorldMap, cx: number, cy: number, radius: number): void {
-  const { width, height, fog } = world.data;
-  const r2 = radius * radius;
-  let dirty = false;
-  for (let dy = -radius; dy <= radius; dy++) {
-    const y = cy + dy;
-    if (y < 0 || y >= height) continue;
-    for (let dx = -radius; dx <= radius; dx++) {
-      if (dx * dx + dy * dy > r2) continue;
-      const x = cx + dx;
-      if (x < 0 || x >= width) continue;
-      const idx = y * width + x;
-      if (fog[idx] < FogLevel.RUMORED) {
-        fog[idx] = FogLevel.RUMORED;
-        dirty = true;
-      }
-    }
-  }
-  if (dirty) {
-    world.markAllChunksDirty();
-  }
+  world.revealRadius(cx, cy, radius, FogLevel.RUMORED);
 }
 
 /**

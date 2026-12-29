@@ -25,12 +25,13 @@ import { SimulationClock } from './engine/sim/clock.ts';
 import { ExpeditionController } from './engine/sim/expedition.ts';
 import { executeFastTravel, getFastTravelRoutes } from './engine/sim/fastTravel.ts';
 import { ClueJournal } from './engine/sim/journal.ts';
-import { createInitialExplorerHealth, restAndRecover } from './engine/sim/livingstoneHealth.ts';
+import { createInitialExplorerHealth } from './engine/sim/livingstoneHealth.ts';
 import { buildRumorGraph, countDiscoveredRumors, querySettlementRumor } from './engine/sim/rumorGraph.ts';
 import {
   PUB_SAVE_KEY,
   applySaveSnapshot,
   createSaveSnapshot,
+  decodeUint8Rle,
   getPubSaveTimestamp,
   hasPubQuest,
   loadPubQuest,
@@ -84,6 +85,7 @@ import {
   LIVINGSTONE_DEF,
   LIVINGSTONE_SHOP_CATALOG,
   ROYAL_TOMB_RELIC,
+  VILLAGE_LOCAL_GOODS_CATALOG,
 } from './episodes/livingstone/definition.ts';
 import { loadLivingstoneWorld } from './episodes/livingstone/worldLoader.ts';
 
@@ -146,6 +148,14 @@ async function bootstrap(): Promise<void> {
   let rumorGraph: RumorNode[] = [];
   let livingstoneStatus: LivingstoneExpeditionStatus | null = null;
   let beforeIceStatus: BeforeIceStatus | null = null;
+  let cachedHasPubSave = false;
+  let cachedSaveEpisode: EpisodeId | null = null;
+  const refreshCachedPubSave = (epId: EpisodeId = activeEpisodeId): boolean => {
+    cachedSaveEpisode = epId;
+    cachedHasPubSave = hasPubQuest(undefined, saveKeyForEpisode(epId));
+    return cachedHasPubSave;
+  };
+  let loadingEpisode = false;
 
   const initialWorldData = await loadColumbusWorld({ mode: 'historical' });
   let world = new WorldMap(initialWorldData);
@@ -311,6 +321,15 @@ async function bootstrap(): Promise<void> {
       !expedition.state.alive && clock.getState().year > activeDef.endYear;
   };
 
+  const closeOverlaysForEndModal = (): void => {
+    if (activeVillage) closeVillageScene(false);
+    portModal.close();
+    packModal.close();
+    transferModal.close();
+    waterfrontBar.close();
+    europeModal.close();
+  };
+
   const openBeforeIceEnd = (
     outcome: 'victory' | 'out_of_time' | 'lost',
     headline: string,
@@ -318,6 +337,7 @@ async function bootstrap(): Promise<void> {
   ): void => {
     syncBeforeIceStatus();
     if (!beforeIceStatus) return;
+    closeOverlaysForEndModal();
     pauseForModal();
     wasPausedBeforeModal = true;
     if (outcome === 'victory') {
@@ -403,6 +423,7 @@ async function bootstrap(): Promise<void> {
       month: nextMonth,
       totalWeeks: cs.totalWeeks + 4,
     });
+    expedition.syncClockCursor();
     currentMonth = nextMonth;
     renderer.setMonth(currentMonth);
     audio.playCompassTick();
@@ -519,6 +540,7 @@ async function bootstrap(): Promise<void> {
   ): void => {
     syncLivingstoneStatus();
     if (!livingstoneStatus) return;
+    closeOverlaysForEndModal();
     pauseForModal();
     wasPausedBeforeModal = true;
     if (outcome === 'victory') {
@@ -552,7 +574,10 @@ async function bootstrap(): Promise<void> {
             : cs.rankTitle,
       treasuryGold: isModernEpisode(activeEpisodeId) ? expedition.inventory.raw.gold : cs.treasuryGold,
       difficulty: cs.difficulty,
-      hasPubSave: hasPubQuest(undefined, saveKeyForEpisode(activeEpisodeId)),
+      hasPubSave:
+        cachedSaveEpisode === activeEpisodeId
+          ? cachedHasPubSave
+          : refreshCachedPubSave(activeEpisodeId),
       inEurope: activeEpisodeId === 'columbus' ? cs.inEurope : false,
       livingstoneStatus: activeEpisodeId === 'livingstone' ? livingstoneStatus : null,
       beforeIceStatus: activeEpisodeId === 'before-the-ice' ? beforeIceStatus : null,
@@ -567,7 +592,14 @@ async function bootstrap(): Promise<void> {
 
   const openPackModal = (): void => {
     if (!isModernEpisode(activeEpisodeId)) return;
-    if (returnModal.isOpen() || portModal.isOpen() || titleScreen.isOpen()) return;
+    if (
+      returnModal.isOpen() ||
+      portModal.isOpen() ||
+      titleScreen.isOpen() ||
+      expeditionEndModal.isOpen()
+    ) {
+      return;
+    }
     if (packModal.isOpen()) {
       packModal.close();
       restorePauseAfterModal();
@@ -601,7 +633,15 @@ async function bootstrap(): Promise<void> {
 
   const openPortModal = (): void => {
     if (!isModernEpisode(activeEpisodeId)) return;
-    if (returnModal.isOpen() || packModal.isOpen() || activeVillage || titleScreen.isOpen()) return;
+    if (
+      returnModal.isOpen() ||
+      packModal.isOpen() ||
+      activeVillage ||
+      titleScreen.isOpen() ||
+      expeditionEndModal.isOpen()
+    ) {
+      return;
+    }
     if (portModal.isOpen()) {
       portModal.close();
       restorePauseAfterModal();
@@ -619,7 +659,7 @@ async function bootstrap(): Promise<void> {
   };
 
   const handleTakeBearings = (): void => {
-    if (activeEpisodeId !== 'livingstone') return;
+    if (!isModernEpisode(activeEpisodeId)) return;
     const latestClue = rumorGraph.filter((n) => n.discovered).slice(-1)[0] ?? null;
     const entry = expedition.takeBearings(
       latestClue
@@ -632,6 +672,7 @@ async function bootstrap(): Promise<void> {
   };
 
   const openTitleMenu = (): void => {
+    if (loadingEpisode) return;
     if (activeVillage) closeVillageScene(false);
     transferModal.close();
     returnModal.close();
@@ -658,7 +699,27 @@ async function bootstrap(): Promise<void> {
     difficulty: DifficultyLevel,
     demoMode: boolean,
   ): Promise<void> => {
+    if (loadingEpisode) return;
+    loadingEpisode = true;
+    try {
+      await loadEpisodeFreshInner(episodeId, worldMode, seed, difficulty, demoMode);
+    } finally {
+      loadingEpisode = false;
+    }
+  };
+
+  const loadEpisodeFreshInner = async (
+    episodeId: EpisodeId,
+    worldMode: 'historical' | 'procedural',
+    seed: string,
+    difficulty: DifficultyLevel,
+    demoMode: boolean,
+  ): Promise<void> => {
     activeEpisodeId = episodeId;
+    fogEnabled = true;
+    wasPausedBeforeModal = false;
+    refreshCachedPubSave(episodeId);
+    renderer.setFogEnabled(true);
     renderer.setBathymetryLens(false);
     const targetSeed =
       seed.trim() ||
@@ -899,11 +960,11 @@ async function bootstrap(): Promise<void> {
   };
 
   const openEuropeModal = (tab?: EuropeTab): void => {
-    if (activeEpisodeId === 'livingstone') {
+    if (isModernEpisode(activeEpisodeId)) {
       openPortModal();
       return;
     }
-    if (returnModal.isOpen()) return;
+    if (titleScreen.isOpen() || expeditionEndModal.isOpen() || returnModal.isOpen()) return;
     if (encounterModal.isOpen()) closeEncounterModal();
     if (activeVillage) {
       closeVillageScene(false);
@@ -984,134 +1045,215 @@ async function bootstrap(): Promise<void> {
     snapshot: NonNullable<ReturnType<typeof loadPubQuest>>,
     targetEpisodeId: EpisodeId = activeEpisodeId,
   ): Promise<{ ok: boolean; error?: string }> => {
-    activeEpisodeId = targetEpisodeId;
-    renderer.setBathymetryLens(false);
-    if (targetEpisodeId === 'before-the-ice') {
-      activeDef = BEFORE_THE_ICE_DEF;
-      const nextData = await loadBeforeIceWorld({
-        mode: snapshot.worldMeta.mode,
-        seed: snapshot.worldMeta.seed ?? 'ANCIENT-1920',
-      });
-      currentWorldMode = snapshot.worldMeta.mode;
-      currentSeed = snapshot.worldMeta.seed ?? currentSeed;
-      world = new WorldMap(nextData);
-      expedition = new ExpeditionController(world, BEFORE_THE_ICE_DEF, events, journal, clock);
-      renderer.setWorld(world, BEFORE_THE_ICE_DEF);
-      rumorGraph = buildBeforeIceRumorGraph(world, new SeededRng(`bi-rumors-${currentSeed}`));
-      livingstoneStatus = null;
-      beforeIceStatus = snapshot.beforeIceMeta
-        ? { ...snapshot.beforeIceMeta }
-        : createInitialBeforeIceStatus(world, BEFORE_THE_ICE_DEF.endYear);
-    } else if (targetEpisodeId === 'livingstone') {
-      beforeIceStatus = null;
-      activeDef = LIVINGSTONE_DEF;
-      const nextData = await loadLivingstoneWorld({
-        mode: snapshot.worldMeta.mode,
-        seed: snapshot.worldMeta.seed ?? 'INTERIOR-1890',
-      });
-      currentWorldMode = snapshot.worldMeta.mode;
-      currentSeed = snapshot.worldMeta.seed ?? currentSeed;
-      world = new WorldMap(nextData);
-      expedition = new ExpeditionController(world, LIVINGSTONE_DEF, events, journal, clock);
-      renderer.setWorld(world, LIVINGSTONE_DEF);
-      rumorGraph = buildRumorGraph(world, new SeededRng(`rumors-${currentSeed}`));
-      const hasRelic = snapshot.expedition.inventory.items.some((i) =>
-        i.tags.includes('royal_relic'),
-      );
-      livingstoneStatus = {
-        relicRecovered: hasRelic,
-        relicTurnedIn: false,
-        relicName: ROYAL_TOMB_RELIC.name,
-        tombDiscovered: false,
-        cluesFound: 0,
-        totalClues: rumorGraph.length,
-        deadlineYear: LIVINGSTONE_DEF.endYear,
-        expired: false,
-        victory: false,
-        relicsArchived: 0,
-        sitesCollected: 0,
-        totalSites: world.data.fieldSites?.length ?? 0,
-        health: snapshot.expedition.health ?? createInitialExplorerHealth(),
-        score: 0,
+    if (loadingEpisode) {
+      return { ok: false, error: 'Already loading another expedition.' };
+    }
+    if (!snapshot || snapshot.version !== 1 || !snapshot.worldMeta) {
+      return { ok: false, error: 'Save snapshot is missing or invalid.' };
+    }
+    if (snapshot.worldMeta.episodeId && snapshot.worldMeta.episodeId !== targetEpisodeId) {
+      return {
+        ok: false,
+        error: `Save file belongs to "${snapshot.worldMeta.episodeId}", not "${targetEpisodeId}".`,
       };
-    } else if (
-      snapshot.worldMeta.mode !== currentWorldMode ||
-      (snapshot.worldMeta.mode === 'procedural' && snapshot.worldMeta.seed !== currentSeed)
+    }
+    const targetDef =
+      targetEpisodeId === 'before-the-ice'
+        ? BEFORE_THE_ICE_DEF
+        : targetEpisodeId === 'livingstone'
+          ? LIVINGSTONE_DEF
+          : COLUMBUS_DEF;
+    if (
+      snapshot.worldMeta.width !== targetDef.defaultWidth ||
+      snapshot.worldMeta.height !== targetDef.defaultHeight
     ) {
-      activeDef = COLUMBUS_DEF;
-      const nextData = await loadColumbusWorld({
-        mode: snapshot.worldMeta.mode,
-        seed: snapshot.worldMeta.seed ?? 'NEW-WORLD-1492',
-      });
-      currentWorldMode = snapshot.worldMeta.mode;
-      currentSeed = snapshot.worldMeta.seed ?? currentSeed;
-      world = new WorldMap(nextData);
-      expedition.setWorld(world);
-      renderer.setWorld(world, COLUMBUS_DEF);
+      return { ok: false, error: 'Save dimensions do not match the selected episode map.' };
     }
-
-    const res = applySaveSnapshot(snapshot, {
-      world,
-      clock,
-      expedition,
-      campaign,
-      journal,
-      rumorGraph: isModernEpisode(targetEpisodeId) ? rumorGraph : undefined,
-    });
-    if (!res.ok) return res;
-
-    if (targetEpisodeId === 'before-the-ice' && beforeIceStatus) {
-      recalcBeforeIceStatus(beforeIceStatus, world, expedition.inventory);
-      renderer.setBathymetryLens(beforeIceStatus.bathymetryActive);
-      renderer.refreshMegaliths(beforeIceStatus.triangulated);
-    } else {
-      renderer.refreshMegaliths(false);
-    }
-
-    if (targetEpisodeId === 'livingstone') {
-      const rc = countDiscoveredRumors(rumorGraph);
-      const sites = world.data.fieldSites ?? [];
-      const sitesCollected = sites.filter((s) => s.collected).length;
-      const tomb = world.data.settlements.find((s) => s.cultureCode === CultureId.INCA_CAPITAL);
-      const meta = snapshot.livingstoneMeta;
-      const hasRelic = snapshot.expedition.inventory.items.some((i) =>
-        i.tags.includes('royal_relic'),
-      );
-      livingstoneStatus = {
-        relicRecovered: meta ? meta.relicRecovered : hasRelic,
-        relicTurnedIn: meta ? meta.relicTurnedIn : false,
-        relicName: ROYAL_TOMB_RELIC.name,
-        tombDiscovered: meta ? meta.tombDiscovered : Boolean(tomb?.discovered),
-        cluesFound: rc.found,
-        totalClues: rc.total,
-        deadlineYear: LIVINGSTONE_DEF.endYear,
-        expired: meta ? meta.expired : false,
-        victory: meta ? meta.victory : false,
-        relicsArchived: meta ? meta.relicsArchived : 0,
-        sitesCollected,
-        totalSites: sites.length,
-        health: expedition.state.health ?? createInitialExplorerHealth(),
-        score: livingstoneStatus?.score ?? 0,
+    let decodedFog: Uint8Array;
+    try {
+      decodedFog = decodeUint8Rle(snapshot.fogRle, targetDef.defaultWidth * targetDef.defaultHeight);
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to decode fog data.',
       };
     }
 
-    currentMonth = clock.getState().month;
-    renderer.setMonth(currentMonth);
-    renderer.updateDirtyChunks(world.consumeDirtyChunks());
-    renderer.refreshStructures();
-    renderer.setParty(expedition.state);
-    audio.playSaveChime();
-    if (activeEpisodeId === 'columbus' && campaign.getState().inEurope) {
-      openWaterfrontScene('pub');
-    } else {
-      setSceneMode('overworld');
-      syncVillageVisibility();
-      syncHud();
+    loadingEpisode = true;
+    try {
+      const nextSeed =
+        snapshot.worldMeta.seed ??
+        (targetEpisodeId === 'before-the-ice'
+          ? 'ANCIENT-1920'
+          : targetEpisodeId === 'livingstone'
+            ? 'INTERIOR-1890'
+            : 'NEW-WORLD-1492');
+      const nextDef =
+        targetEpisodeId === 'before-the-ice'
+          ? BEFORE_THE_ICE_DEF
+          : targetEpisodeId === 'livingstone'
+            ? LIVINGSTONE_DEF
+            : COLUMBUS_DEF;
+
+      let nextData;
+      try {
+        nextData =
+          targetEpisodeId === 'before-the-ice'
+            ? await loadBeforeIceWorld({ mode: snapshot.worldMeta.mode, seed: nextSeed })
+            : targetEpisodeId === 'livingstone'
+              ? await loadLivingstoneWorld({ mode: snapshot.worldMeta.mode, seed: nextSeed })
+              : await loadColumbusWorld({ mode: snapshot.worldMeta.mode, seed: nextSeed });
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to load episode world.',
+        };
+      }
+
+      // Stage into isolated instances before mutating live session state or closing overlays
+      const nextWorld = new WorldMap(nextData);
+      const nextClock = new SimulationClock(nextDef.startYear, nextDef.endYear, 4);
+      const nextJournal = new ClueJournal();
+      const nextCampaign = new CampaignController(campaign.getState().difficulty);
+      const stagingEvents = new EventBus<EngineEvent>();
+      const nextExpedition = new ExpeditionController(
+        nextWorld,
+        nextDef,
+        stagingEvents,
+        nextJournal,
+        nextClock,
+        undefined,
+        { skipInitialScan: true },
+      );
+      const nextRumorGraph =
+        targetEpisodeId === 'before-the-ice'
+          ? buildBeforeIceRumorGraph(nextWorld, new SeededRng(`bi-rumors-${nextSeed}`))
+          : targetEpisodeId === 'livingstone'
+            ? buildRumorGraph(nextWorld, new SeededRng(`rumors-${nextSeed}`))
+            : [];
+
+      const res = applySaveSnapshot(snapshot, {
+        world: nextWorld,
+        clock: nextClock,
+        expedition: nextExpedition,
+        campaign: nextCampaign,
+        journal: nextJournal,
+        rumorGraph: isModernEpisode(targetEpisodeId) ? nextRumorGraph : undefined,
+        expectedEpisodeId: targetEpisodeId,
+        predecodedFog: decodedFog,
+      });
+      if (!res.ok) return res;
+
+      // Close active overlays against the outgoing episode before mutating globals
+      if (activeVillage) closeVillageScene(false);
+      waterfrontBar.close();
+      portModal.close();
+      packModal.close();
+      transferModal.close();
+      expeditionEndModal.close();
+
+      // Commit staged state atomically
+      activeEpisodeId = targetEpisodeId;
+      activeDef = nextDef;
+      currentWorldMode = snapshot.worldMeta.mode;
+      currentSeed = nextSeed;
+      colonialPort = null;
+      pendingNegotiation = null;
+
+      world = nextWorld;
+      campaign.setState(nextCampaign.getState());
+      journal.clear();
+      const restoredEntries = nextJournal.getEntries();
+      for (let i = restoredEntries.length - 1; i >= 0; i--) {
+        journal.addEntry({ ...restoredEntries[i] });
+      }
+      expedition = new ExpeditionController(
+        world,
+        activeDef,
+        events,
+        journal,
+        clock,
+        undefined,
+        { skipInitialScan: true },
+      );
+      expedition.setExploredMacroTiles(nextExpedition.getExploredMacroTiles());
+      expedition.restoreExpeditionState(nextExpedition.state);
+      rumorGraph = nextRumorGraph;
+
+      if (targetEpisodeId === 'before-the-ice') {
+        livingstoneStatus = null;
+        beforeIceStatus = snapshot.beforeIceMeta
+          ? { ...snapshot.beforeIceMeta }
+          : createInitialBeforeIceStatus(world, BEFORE_THE_ICE_DEF.endYear);
+        recalcBeforeIceStatus(beforeIceStatus, world, expedition.inventory);
+      } else if (targetEpisodeId === 'livingstone') {
+        beforeIceStatus = null;
+        const rc = countDiscoveredRumors(rumorGraph);
+        const sites = world.data.fieldSites ?? [];
+        const sitesCollected = sites.filter((s) => s.collected).length;
+        const tomb = world.data.settlements.find((s) => s.cultureCode === CultureId.INCA_CAPITAL);
+        const meta = snapshot.livingstoneMeta;
+        const hasRelic = snapshot.expedition.inventory.items.some((i) =>
+          i.tags.includes('royal_relic'),
+        );
+        livingstoneStatus = {
+          relicRecovered: meta ? meta.relicRecovered : hasRelic,
+          relicTurnedIn: meta ? meta.relicTurnedIn : false,
+          relicName: ROYAL_TOMB_RELIC.name,
+          tombDiscovered: meta ? meta.tombDiscovered : Boolean(tomb?.discovered),
+          cluesFound: rc.found,
+          totalClues: rc.total,
+          deadlineYear: LIVINGSTONE_DEF.endYear,
+          expired: meta ? meta.expired : false,
+          victory: meta ? meta.victory : false,
+          relicsArchived: meta ? meta.relicsArchived : 0,
+          sitesCollected,
+          totalSites: sites.length,
+          health: expedition.state.health ?? createInitialExplorerHealth(),
+          score: 0,
+        };
+      } else {
+        livingstoneStatus = null;
+        beforeIceStatus = null;
+      }
+
+      refreshCachedPubSave(targetEpisodeId);
+      const nextBathymetry =
+        targetEpisodeId === 'before-the-ice' && beforeIceStatus
+          ? beforeIceStatus.bathymetryActive
+          : false;
+      const nextTriangulated =
+        targetEpisodeId === 'before-the-ice' && beforeIceStatus
+          ? beforeIceStatus.triangulated
+          : false;
+      fogEnabled = true;
+      renderer.setFogEnabled(true);
+      currentMonth = nextClock.getState().month;
+      renderer.setMonth(currentMonth);
+      renderer.setWorld(world, activeDef, { bathymetryLens: nextBathymetry });
+      renderer.refreshMegaliths(nextTriangulated);
+      world.consumeDirtyChunks();
+      renderer.setParty(expedition.state);
+      // Sync clock last so synchronous clockTick listeners see committed world/expedition/renderer state
+      clock.setState(nextClock.getState());
+      expedition.syncClockCursor();
+      audio.playSaveChime();
+      if (activeEpisodeId === 'columbus' && campaign.getState().inEurope) {
+        openWaterfrontScene('pub');
+      } else {
+        if (europeModal.isOpen()) europeModal.close();
+        setSceneMode('overworld');
+        syncVillageVisibility();
+        syncHud();
+      }
+      return { ok: true };
+    } finally {
+      loadingEpisode = false;
     }
-    return { ok: true };
   };
 
   const openTransferModal = (): void => {
+    if (titleScreen.isOpen() || expeditionEndModal.isOpen()) return;
     if (isModernEpisode(activeEpisodeId)) {
       openPackModal();
       return;
@@ -1296,6 +1438,10 @@ async function bootstrap(): Promise<void> {
       europeModal.close();
       packModal.close();
       portModal.close();
+      expeditionEndModal.close();
+      if (activeVillage) {
+        closeVillageScene(false);
+      }
       if (encounterModal.isOpen()) {
         encounterModal.close();
         expedition.closeEncounter();
@@ -1500,7 +1646,6 @@ async function bootstrap(): Promise<void> {
     },
     onEpisodeMenu: () => {
       audio.unlock();
-      expeditionEndModal.close();
       openTitleMenu();
     },
     onClose: () => {
@@ -1597,6 +1742,20 @@ async function bootstrap(): Promise<void> {
       syncHud();
     },
     onBuyCatalogItem: (item) => {
+      if (activeEpisodeId === 'before-the-ice') {
+        const catalogItem = BEFORE_ICE_SHOP_CATALOG.find((c) => c.id === item.id);
+        if (
+          catalogItem &&
+          beforeIceStatus &&
+          beforeIceStatus.credibility < catalogItem.minCredibility
+        ) {
+          audio.playHazard();
+          return {
+            ok: false,
+            error: `Requires Credibility ${catalogItem.minCredibility}%.`,
+          };
+        }
+      }
       if (!expedition.inventory.spendGold(item.value)) {
         audio.playHazard();
         return { ok: false, error: `Requires ${item.value}g.` };
@@ -1713,9 +1872,27 @@ async function bootstrap(): Promise<void> {
         return { ok: false, error: res.error };
       }
       audio.playSteamWhistle();
+      expedition.syncClockCursor();
       expedition.markCurrentHubVisited();
       renderer.refreshStructures();
       renderer.setParty(expedition.state);
+      if (clock.getState().year > activeDef.endYear) {
+        portModal.close();
+        if (activeEpisodeId === 'before-the-ice') {
+          openBeforeIceEnd(
+            'out_of_time',
+            'OUT OF TIME — 1939',
+            'Global tensions close the sea lanes and shutter the World Congress before your dossier is presented.',
+          );
+        } else {
+          openLivingstoneEnd(
+            'out_of_time',
+            'OUT OF TIME — 1895',
+            'The Royal Geographical Society deadline has passed while traveling between stations.',
+          );
+        }
+        return { ok: true };
+      }
       if (colonialPort) {
         const destHub = world.getStructure(route.toStructureId);
         if (destHub) {
@@ -1742,6 +1919,7 @@ async function bootstrap(): Promise<void> {
         world,
         worldMode: currentWorldMode,
         seed: currentSeed,
+        episodeId: activeEpisodeId,
         clock,
         expedition,
         campaign,
@@ -1749,23 +1927,26 @@ async function bootstrap(): Promise<void> {
         ...buildLivingstoneSaveExtras(),
       });
       const ok = savePubQuest(snap, undefined, saveKeyForEpisode(activeEpisodeId));
-      if (ok) audio.playSaveChime();
+      if (ok) {
+        refreshCachedPubSave(activeEpisodeId);
+        audio.playSaveChime();
+      }
       syncHud();
       return ok
         ? { ok: true, savedAtIso: snap.savedAtIso }
         : { ok: false, error: 'Browser storage unavailable.' };
     },
-    onRestore: () => {
+    onRestore: async () => {
       const snap = loadPubQuest(undefined, saveKeyForEpisode(activeEpisodeId));
       if (!snap) return { ok: false, error: 'No saved expedition found.' };
-      void applyImportedSnapshot(snap, activeEpisodeId);
-      return { ok: true };
+      return await applyImportedSnapshot(snap, activeEpisodeId);
     },
     onExport: () => {
       const snap = createSaveSnapshot({
         world,
         worldMode: currentWorldMode,
         seed: currentSeed,
+        episodeId: activeEpisodeId,
         clock,
         expedition,
         campaign,
@@ -1775,11 +1956,10 @@ async function bootstrap(): Promise<void> {
       audio.playSaveChime();
       return serializeSaveJson(snap);
     },
-    onImport: (jsonText) => {
+    onImport: async (jsonText) => {
       const parsed = parseSaveJson(jsonText);
       if (!parsed.ok) return { ok: false, error: parsed.error };
-      void applyImportedSnapshot(parsed.snapshot, activeEpisodeId);
-      return { ok: true };
+      return await applyImportedSnapshot(parsed.snapshot, activeEpisodeId);
     },
     onClose: () => {
       restorePauseAfterModal();
@@ -1801,6 +1981,7 @@ async function bootstrap(): Promise<void> {
     }
     renderer.refreshStructures();
     renderer.setParty(expedition.state);
+    expedition.syncClockCursor();
     setSceneMode('overworld');
     syncVillageVisibility();
     audio.playSailOut();
@@ -1826,6 +2007,20 @@ async function bootstrap(): Promise<void> {
     return { ok: true };
   };
 
+  const restAtColonialHarborInn = (): void => {
+    if (!colonialPort) return;
+    const res = expedition.restAtCamp('port');
+    if (res.ok) {
+      audio.playRestHeal();
+      hud.showToast('HARBOR INN', res.message, 'discovery');
+    } else {
+      audio.playHazard();
+      hud.showToast('HARBOR INN', res.error ?? res.message, 'hazard');
+    }
+    colonialPort.resetAtBuilding('home');
+    syncHud();
+  };
+
   waterfrontBar = new WaterfrontBar(hudHost, {
     onWalkToBuilding: (id) => {
       audio.unlock();
@@ -1843,22 +2038,7 @@ async function bootstrap(): Promise<void> {
           return;
         }
         if (id === 'home') {
-          const res = restAndRecover(
-            expedition.state.health ?? createInitialExplorerHealth(),
-            expedition.inventory,
-            clock,
-            'port',
-          );
-          if (res.ok) {
-            expedition.state.inventory = expedition.inventory.getState();
-            audio.playRestHeal();
-            hud.showToast('HARBOR INN', res.message, 'discovery');
-          } else {
-            audio.playHazard();
-            hud.showToast('HARBOR INN', res.error ?? res.message, 'hazard');
-          }
-          colonialPort.resetAtBuilding('home');
-          syncHud();
+          restAtColonialHarborInn();
           return;
         }
         colonialPort.resetAtBuilding(id);
@@ -1895,7 +2075,7 @@ async function bootstrap(): Promise<void> {
       pendingNegotiation: isModernEpisode(activeEpisodeId) ? pendingNegotiation : null,
       localGoods:
         isModernEpisode(activeEpisodeId) && settlement
-          ? getVillageLocalGoods(settlement)
+          ? getVillageLocalGoods(settlement, VILLAGE_LOCAL_GOODS_CATALOG)
           : undefined,
     });
   };
@@ -2077,7 +2257,12 @@ async function bootstrap(): Promise<void> {
       const st = s.getState();
       const settlement = world.data.settlements.find((x) => x.id === st.settlementId);
       if (!settlement) return;
-      const res = buyVillageLocalGood(settlement, goodId, expedition.inventory);
+      const res = buyVillageLocalGood(
+        settlement,
+        goodId,
+        expedition.inventory,
+        VILLAGE_LOCAL_GOODS_CATALOG,
+      );
       if (res.ok && res.item) {
         expedition.state.inventory = expedition.inventory.getState();
         audio.playTrade();
@@ -2178,6 +2363,7 @@ async function bootstrap(): Promise<void> {
     onRequestAudience: () => {
       audio.unlock();
       const verdict = campaign.evaluateCourtAudience(expedition.state, world, clock);
+      expedition.syncClockCursor();
       audio.playCourtFanfare(verdict.promoted, verdict.jailedMonths > 0);
       events.emit({ type: 'campaignUpdated', campaign: campaign.getState() });
       journal.addEntry({
@@ -2214,6 +2400,7 @@ async function bootstrap(): Promise<void> {
         world,
         worldMode: currentWorldMode,
         seed: currentSeed,
+        episodeId: activeEpisodeId,
         clock,
         expedition,
         campaign,
@@ -2222,6 +2409,7 @@ async function bootstrap(): Promise<void> {
       });
       const saved = savePubQuest(snap);
       if (saved) {
+        refreshCachedPubSave('columbus');
         audio.playSaveChime();
         hud.showToast('QUEST SAVED', 'Your maps and ledgers are safely recorded at the Pub.', 'discovery');
         syncHud();
@@ -2230,22 +2418,20 @@ async function bootstrap(): Promise<void> {
       audio.playHazard();
       return { ok: false, error: 'Browser storage unavailable — use Export Save (.json).' };
     },
-    onRestorePub: () => {
+    onRestorePub: async () => {
       audio.unlock();
       const snap = loadPubQuest();
       if (!snap) {
         audio.playHazard();
         return { ok: false, error: 'No saved quest found in the Pub.' };
       }
-      void applyImportedSnapshot(snap).then((res) => {
-        if (res.ok) {
-          hud.showToast('QUEST RESTORED', `Resumed from ${snap.savedAtIso.slice(0, 10)}.`, 'discovery');
-          europeModal.refresh();
-        } else {
-          hud.showToast('RESTORE FAILED', res.error ?? 'Could not restore save.', 'hazard');
-        }
-      });
-      return { ok: true };
+      const res = await applyImportedSnapshot(snap, 'columbus');
+      if (res.ok) {
+        hud.showToast('QUEST RESTORED', `Resumed from ${snap.savedAtIso.slice(0, 10)}.`, 'discovery');
+      } else {
+        hud.showToast('RESTORE FAILED', res.error ?? 'Could not restore save.', 'hazard');
+      }
+      return res;
     },
     onExportSave: () => {
       audio.unlock();
@@ -2253,6 +2439,7 @@ async function bootstrap(): Promise<void> {
         world,
         worldMode: currentWorldMode,
         seed: currentSeed,
+        episodeId: activeEpisodeId,
         clock,
         expedition,
         campaign,
@@ -2262,22 +2449,20 @@ async function bootstrap(): Promise<void> {
       audio.playSaveChime();
       return serializeSaveJson(snap);
     },
-    onImportSave: (jsonText: string) => {
+    onImportSave: async (jsonText: string) => {
       audio.unlock();
       const parsed = parseSaveJson(jsonText);
       if (!parsed.ok) {
         audio.playHazard();
         return { ok: false, error: parsed.error };
       }
-      void applyImportedSnapshot(parsed.snapshot).then((res) => {
-        if (res.ok) {
-          hud.showToast('SAVE IMPORTED', 'Expedition loaded successfully.', 'discovery');
-          europeModal.refresh();
-        } else {
-          hud.showToast('IMPORT FAILED', res.error ?? 'Could not apply save.', 'hazard');
-        }
-      });
-      return { ok: true };
+      const res = await applyImportedSnapshot(parsed.snapshot, 'columbus');
+      if (res.ok) {
+        hud.showToast('SAVE IMPORTED', 'Expedition loaded successfully.', 'discovery');
+      } else {
+        hud.showToast('IMPORT FAILED', res.error ?? 'Could not apply save.', 'hazard');
+      }
+      return res;
     },
     onSetSail: departEuropeToSea,
     onDiscoverAll: () => {
@@ -2478,32 +2663,46 @@ async function bootstrap(): Promise<void> {
     },
   });
 
+  const startFreshAfterLoss = (): void => {
+    campaign.applyLostExpeditionPenalty(clock);
+    expedition.startNewVoyage();
+    campaign.arriveInEurope(expedition.state, world);
+    expedition.restoreExpeditionState({ ...expedition.state });
+    renderer.refreshStructures();
+    renderer.setParty(expedition.state);
+    pauseForModal();
+    europeModal.open('outfit');
+    syncHud();
+  };
+
   returnModal = new ReturnModal(hudHost, {
     onSetSailAgain: () => {
       audio.unlock();
       const saved = loadPubQuest();
       if (expedition.state.alive === false && saved) {
-        void applyImportedSnapshot(saved).then((res) => {
+        if (loadingEpisode) {
+          hud.showToast('PLEASE WAIT', 'Another expedition load is already in progress.', 'hazard');
+          return false;
+        }
+        void applyImportedSnapshot(saved, 'columbus').then((res) => {
           if (res.ok) {
             clock.advanceMonths(12);
+            expedition.syncClockCursor();
             hud.showToast('RESTORED FROM PUB', 'A year has passed since your last Pub record.', 'hazard');
-            wasPausedBeforeModal = false;
-            if (clock.getState().paused) clock.togglePause();
+            if (!campaign.getState().inEurope) {
+              wasPausedBeforeModal = false;
+              if (clock.getState().paused) clock.togglePause();
+            }
             syncHud();
+          } else {
+            hud.showToast('RESTORE FAILED', res.error ?? 'Starting a fresh voyage instead.', 'hazard');
+            startFreshAfterLoss();
           }
         });
         return;
       }
       if (!expedition.state.alive) {
-        campaign.applyLostExpeditionPenalty(clock);
-        expedition.startNewVoyage();
-        campaign.arriveInEurope(expedition.state, world);
-        expedition.restoreExpeditionState({ ...expedition.state });
-        renderer.refreshStructures();
-        renderer.setParty(expedition.state);
-        pauseForModal();
-        europeModal.open('outfit');
-        syncHud();
+        startFreshAfterLoss();
         return;
       }
       expedition.startNewVoyage();
@@ -2607,6 +2806,7 @@ async function bootstrap(): Promise<void> {
     });
     renderer.refreshStructures();
     const verdict = campaign.evaluateCourtAudience(expedition.state, world, clock);
+    expedition.syncClockCursor();
     audio.playCourtFanfare(verdict.promoted, verdict.jailedMonths > 0);
     if (expedition.isDemoMode() && !campaign.getState().endgameReached) {
       lastEuropeBuilding = 'palace';
@@ -2687,10 +2887,12 @@ async function bootstrap(): Promise<void> {
       audio.unlock();
     },
     onPace: (pace) => {
+      if (titleScreen.isOpen() || expeditionEndModal.isOpen()) return;
       expedition.setPace(pace);
       syncHud();
     },
     onTogglePause: () => {
+      if (titleScreen.isOpen() || expeditionEndModal.isOpen() || isAnyModalOpen()) return;
       clock.togglePause();
       syncHud();
     },
@@ -2706,26 +2908,36 @@ async function bootstrap(): Promise<void> {
       syncHud();
     },
     onSpeed: (speed) => {
+      if (titleScreen.isOpen() || expeditionEndModal.isOpen()) return;
       clock.setSpeed(speed);
       syncHud();
     },
-    onToggleMap: toggleMap,
-    onToggleFog: toggleFog,
+    onToggleMap: () => {
+      if (titleScreen.isOpen() || expeditionEndModal.isOpen()) return;
+      toggleMap();
+    },
+    onToggleFog: () => {
+      if (titleScreen.isOpen() || expeditionEndModal.isOpen()) return;
+      toggleFog();
+    },
     onToggleDiary: () => {
+      if (titleScreen.isOpen() || expeditionEndModal.isOpen()) return;
       hud.toggleDiary();
     },
     onTransfer: () => {
+      if (titleScreen.isOpen() || expeditionEndModal.isOpen()) return;
       audio.unlock();
       openTransferModal();
     },
     onBoardShip: () => {
+      if (titleScreen.isOpen() || expeditionEndModal.isOpen()) return;
       audio.unlock();
       if (activeEpisodeId === 'livingstone') {
         handleTakeBearings();
         return;
       }
       if (activeEpisodeId === 'before-the-ice') {
-        if (expedition.buildHudSnapshot(fogEnabled, false, audio.isMuted()).canBoardShip) {
+        if (expedition.canBoardNearbyShip()) {
           tryBoardShip();
         } else {
           handleTakeBearings();
@@ -2735,26 +2947,32 @@ async function bootstrap(): Promise<void> {
       tryBoardShip();
     },
     onEnterVillage: () => {
+      if (titleScreen.isOpen() || expeditionEndModal.isOpen()) return;
       audio.unlock();
       openEncounterModal();
     },
     onAskBearers: () => {
+      if (titleScreen.isOpen() || expeditionEndModal.isOpen()) return;
       audio.unlock();
       askBearers();
     },
     onOpenEurope: () => {
+      if (titleScreen.isOpen() || expeditionEndModal.isOpen()) return;
       audio.unlock();
       openEuropeModal();
     },
     onOpenPack: () => {
+      if (titleScreen.isOpen() || expeditionEndModal.isOpen()) return;
       audio.unlock();
       openPackModal();
     },
     onToggleBathymetry: () => {
+      if (titleScreen.isOpen() || expeditionEndModal.isOpen()) return;
       audio.unlock();
       handleToggleBathymetry();
     },
     onExcavateMegalith: () => {
+      if (titleScreen.isOpen() || expeditionEndModal.isOpen()) return;
       audio.unlock();
       handleExcavateMegalith();
     },
@@ -3094,22 +3312,7 @@ async function bootstrap(): Promise<void> {
               restorePauseAfterModal();
               syncHud();
             } else if (entered === 'home') {
-              const res = restAndRecover(
-                expedition.state.health ?? createInitialExplorerHealth(),
-                expedition.inventory,
-                clock,
-                'port',
-              );
-              if (res.ok) {
-                expedition.state.inventory = expedition.inventory.getState();
-                audio.playRestHeal();
-                hud.showToast('HARBOR INN', res.message, 'discovery');
-              } else {
-                audio.playHazard();
-                hud.showToast('HARBOR INN', res.error ?? res.message, 'hazard');
-              }
-              colonialPort.resetAtBuilding('home');
-              syncHud();
+              restAtColonialHarborInn();
             } else {
               colonialPort.resetAtBuilding(entered);
               portModal.open(entered === 'outfit' ? 'trade' : entered === 'pub' ? 'travel' : 'save');

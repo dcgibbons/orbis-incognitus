@@ -542,23 +542,26 @@ describe('Two-stage item negotiation & village local goods', () => {
 
     const world = makeInteriorWorld();
     const village = world.data.settlements[0];
-    const goodsA = getVillageLocalGoods(village);
-    const goodsB = getVillageLocalGoods(village);
+    const goodsA = getVillageLocalGoods(village, VILLAGE_LOCAL_GOODS_CATALOG);
+    const goodsB = getVillageLocalGoods(village, VILLAGE_LOCAL_GOODS_CATALOG);
     expect(goodsA).toBe(goodsB);
     expect(goodsA.length).toBeGreaterThanOrEqual(2);
     expect(goodsA.length).toBeLessThanOrEqual(3);
+    expect(
+      goodsA.every((g) => VILLAGE_LOCAL_GOODS_CATALOG.some((c) => g.id.startsWith(c.id))),
+    ).toBe(true);
 
     const inv = new Inventory(LIVINGSTONE_DEF.startingInventory);
     const target = goodsA[0];
     const goldBefore = inv.raw.gold;
-    const bought = buyVillageLocalGood(village, target.id, inv);
+    const bought = buyVillageLocalGood(village, target.id, inv, VILLAGE_LOCAL_GOODS_CATALOG);
     expect(bought.ok).toBe(true);
     expect(target.sold).toBe(true);
     expect(inv.raw.gold).toBe(goldBefore - target.costGold);
     expect(inv.raw.items.some((i) => i.id === bought.item!.id)).toBe(true);
 
     // Re-buying sold item fails
-    expect(buyVillageLocalGood(village, target.id, inv).ok).toBe(false);
+    expect(buyVillageLocalGood(village, target.id, inv, VILLAGE_LOCAL_GOODS_CATALOG).ok).toBe(false);
   });
 });
 

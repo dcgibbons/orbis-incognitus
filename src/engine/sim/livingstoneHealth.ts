@@ -244,9 +244,13 @@ export function restAndRecover(
     const hpGained = health.hp - prevHp;
     let feverCured = false;
     if (health.hasFever) {
-      const soothed = opts?.rng
-        ? opts.rng.chance(VILLAGE_FEVER_SOOTHE_CHANCE)
-        : Math.random() < VILLAGE_FEVER_SOOTHE_CHANCE;
+      let soothed: boolean;
+      if (opts?.rng) {
+        soothed = opts.rng.chance(VILLAGE_FEVER_SOOTHE_CHANCE);
+      } else {
+        health.feverWeeks += 1;
+        soothed = health.feverWeeks >= 2;
+      }
       if (soothed) {
         health.hasFever = false;
         health.feverWeeks = 0;

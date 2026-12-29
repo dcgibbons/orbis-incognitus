@@ -148,7 +148,15 @@ export class ExpeditionEndModal {
     this.crestEl.className = `end-modal-crest ${meta.modifier}`;
     this.crestEl.textContent = meta.crest;
 
-    this.eyebrowEl.textContent = meta.eyebrow;
+    const is1939 = payload.status.deadlineYear === 1939;
+    this.eyebrowEl.textContent =
+      payload.outcome === 'victory'
+        ? is1939
+          ? '◆ ANTIQUARIAN WORLD CONGRESS ◆'
+          : meta.eyebrow
+        : payload.outcome === 'out_of_time'
+          ? `◆ ${payload.status.deadlineYear} COMMISSION EXPIRED ◆`
+          : meta.eyebrow;
     this.headlineEl.textContent = payload.headline;
     this.yearEl.textContent = `Year ${payload.year} · Deadline ${payload.status.deadlineYear}`;
     this.detailEl.textContent = payload.detail;
@@ -158,9 +166,15 @@ export class ExpeditionEndModal {
     const goldVal = Math.max(0, Math.floor(payload.gold));
 
     this.statsEl.replaceChildren(
-      this.makeStatCard('Relics Archived', String(s.relicsArchived)),
+      this.makeStatCard(
+        is1939 ? 'Keystone' : 'Relics Archived',
+        is1939 ? (s.relicRecovered ? 'Recovered' : 'Missing') : String(s.relicsArchived),
+      ),
       this.makeStatCard('Field Sites', `${s.sitesCollected}/${s.totalSites}`),
-      this.makeStatCard('Clues Solved', `${s.cluesFound}/${s.totalClues}`),
+      this.makeStatCard(
+        is1939 ? 'Star-Tablets' : 'Clues Solved',
+        `${s.cluesFound}/${s.totalClues}`,
+      ),
       this.makeStatCard('Villages', `${d.villages}/${d.totalVillages}`),
       this.makeStatCard('Rivers', `${d.rivers}/${d.totalRivers}`),
       this.makeStatCard('Landmarks', `${d.landmarks}/${d.totalLandmarks}`),

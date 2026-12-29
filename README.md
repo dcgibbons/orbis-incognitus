@@ -8,7 +8,7 @@ A stylized 3D tabletop exploration anthology built with **TypeScript**, **Three.
 | :---: | :--- | :--- | :---: |
 | **I** | **Columbus** | 1492–1540 | **Playable** |
 | **II** | **Livingstone** | 1890–1895 | **Playable** |
-| **III** | **Before the Ice** | c. 12,000 BCE | Coming Soon |
+| **III** | **Before the Ice** | 1920–1939 | **Playable** |
 
 ## Features (Episode I: Columbus)
 

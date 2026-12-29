@@ -735,6 +735,7 @@ export interface SaveSnapshotV1 {
     sourceLabel: string;
     width: number;
     height: number;
+    episodeId?: string;
   };
   /** Run-length encoded fog array: pairs of [value, count]. */
   fogRle: number[];

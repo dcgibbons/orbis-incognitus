@@ -9,10 +9,13 @@ Tracking the AI development "cost" (API turns and token usage) for each episode 
 | **Episode I: *Columbus*** *(engine + game)* | 518 | 6,065,658 | 80,733,273 | 930,651 | 6,996,309 | 87,729,582 |
 | **Episode II: *Livingstone*** *(+ music & polish)* | 128 | 1,969,838 | 26,581,807 | 301,373 | 2,271,211 | 28,853,018 |
 | **Episode III: *Before the Ice*** *(global wrapX + lens)* | 81 | 1,175,043 | 19,674,963 | 127,163 | 1,302,206 | 20,977,169 |
-| **Trilogy Total (Ep I + II + III)** | **727** | **9,210,539** | **126,990,043** | **1,359,187** | **10,569,726** | **137,559,769** |
+| **Trilogy Subtotal (Ep I + II + III)** | **727** | **9,210,539** | **126,990,043** | **1,359,187** | **10,569,726** | **137,559,769** |
+| **Code Review & Hardening** *(8-pass 3-persona loop)* | 772 | 4,598,359 | 73,013,282 | 473,990 | 5,072,349 | 78,085,631 |
+| **Grand Total** | **1,499** | **13,808,898** | **200,003,325** | **1,833,177** | **15,642,075** | **215,645,400** |
 
-- **Overall trilogy cache hit rate:** **93.2%** (`126,990,043` of `136,200,582` prompt tokens served from cache).
+- **Overall project cache hit rate:** **93.5%** (`200,003,325` of `213,812,223` prompt tokens served from cache).
 - Episode II used **~32%** and Episode III used **~19%** of Episode I's non-cached tokens thanks to the shared engine, 3D diorama renderer, and UI framework.
+- The 8-pass full-trilogy code review & hardening loop used **~48%** of the trilogy build's non-cached tokens (`~73%` of Episode I's).
 
 ---
 
@@ -163,3 +166,55 @@ Complete solo-coordinator build of the Interwar global archaeological & oceanogr
 - **96 passing unit tests** across 7 Vitest suites
 
 *Note: Counts reflect transcript totals captured immediately before writing this update to `docs/USAGE.md` (exact coordinator delta after the 296 Ep I + 85 Ep II turns).*
+
+---
+
+## Full-Trilogy Code Review & Hardening (8 Passes) — 2026-12-29
+
+Iterative multi-perspective read-only `/code-review-loop` across all 3 episodes (`Staff Engineer`, `Engineering Manager`, and `Performance & Systems`), fixing every verified finding and re-running `tsc`, `vitest`, `vite build`, safe-DOM, and clean-room checks until all 3 reviewers returned **`NO FINDINGS`** on Pass 8.
+
+### Grand Total Summary
+
+| Metric | Coordinator *(delta)* | 24 Review Subagents | **Grand Total** |
+| :--- | ---: | ---: | ---: |
+| **Conversations** | 1 | 24 | **25** |
+| **API Turns** | 124 | 648 | **772** |
+| **Fresh Input Tokens** | 998,097 | 3,600,262 | **4,598,359** |
+| **Cache Read Tokens** | 32,008,181 | 41,005,101 | **73,013,282** |
+| **Output Tokens** | 136,011 | 337,979 | **473,990** |
+| **Non-Cached Total** *(fresh + output)* | 1,134,108 | 3,938,241 | **5,072,349** |
+| **Gross Total** *(incl. cache reads)* | 33,142,289 | 44,943,342 | **78,085,631** |
+
+- **Overall prompt cache hit rate:** **94.1%** (`73,013,282` of `77,611,641` prompt tokens served from cache).
+
+### Breakdown by Model
+
+| Model / Role | Turns | Fresh Input | Cache Read | Output | Non-Cached | Gross Total |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Gemini Neon High** *(planning & review)* | 19 | 287,972 | 3,829,251 | 18,060 | 306,032 | 4,135,283 |
+| **Gemini Helium High** *(execution & 24 reviewers)* | 752 | 4,306,432 | 68,673,989 | 450,559 | 4,756,991 | 73,430,980 |
+| **Context Compaction** *(checkpoint)* | 1 | 3,955 | 510,042 | 5,371 | 9,326 | 519,368 |
+| **Total** | **772** | **4,598,359** | **73,013,282** | **473,990** | **5,072,349** | **78,085,631** |
+
+### Breakdown by Review Pass
+
+| Workstream / Pass | Agents | Turns | Fresh Input | Cache Read | Output | Non-Cached | Gross Total |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Coordination, Fixes & Verification** | Coordinator *(delta)* | 124 | 998,097 | 32,008,181 | 136,011 | 1,134,108 | 33,142,289 |
+| Pass 1 *(initial full-trilogy audit)* | 3 | 89 | 1,490,549 | 15,387,616 | 53,450 | 1,543,999 | 16,931,615 |
+| Pass 2 *(cargo, saves & UI guards)* | 3 | 153 | 503,499 | 9,986,054 | 64,338 | 567,837 | 10,553,891 |
+| Pass 3 *(Perf `NO FINDINGS`; ship IDs & staging)* | 3 | 112 | 450,637 | 5,225,621 | 44,458 | 495,095 | 5,720,716 |
+| Pass 4 *(modal open order & atomic commit)* | 3 | 94 | 330,976 | 4,090,471 | 46,087 | 377,063 | 4,467,534 |
+| Pass 5 *(rebuild dedupe & contention UX)* | 3 | 93 | 322,188 | 3,811,785 | 50,750 | 372,938 | 4,184,723 |
+| Pass 6 *(Perf `NO FINDINGS`; fog reset & title guard)* | 3 | 45 | 236,930 | 1,579,951 | 44,645 | 281,575 | 1,861,526 |
+| Pass 7 *(EM + Perf `NO FINDINGS`; 1-line cleanup)* | 3 | 38 | 178,119 | 668,668 | 24,706 | 202,825 | 871,493 |
+| Pass 8 *(3/3 `NO FINDINGS` — clean exit)* | 3 | 24 | 87,364 | 254,935 | 9,545 | 96,909 | 351,844 |
+
+### What the 8-Pass Review Loop Delivered
+
+- **Cross-episode safety & architecture:** decoupled `barterItems.ts` / `beforeIce.ts` from `src/episodes/*`, enforced `worldMeta.episodeId` + `!snapshot.worldMeta` guard order, protected `prime_keystone` & `star_tablet` from accidental port sale, fixed `ANCHOR_SHIP` cargo conservation (`SHIP`/`CACHE` creation + `nextShipId(world)`), and added `fogEnabled` reset on save import
+- **Save/restore atomicity & zero side-effect leaks:** added `ExpeditionController` `{ skipInitialScan?: boolean }`, isolated staging `EventBus`, `predecodedFog` RLE reuse, post-commit `clock.setState` + `syncClockCursor()`, and `loadingEpisode` guards across `loadEpisodeFresh`, `applyImportedSnapshot`, `openTitleMenu`, and `ReturnModal`
+- **UI & rendering polish:** fixed `europeModal.open()` ordering & `pubBanner` staleness, London Quay signage/buildings & `WaterfrontBar`, Ep III end-screen cards, `lastShadowHalf` cache, `clearMegaliths()`, `addWrappedBezierArc()`, and eliminated 2×–3× chunk/prop/megalith rebuilds on save restore
+- **100 passing unit tests** across 7 Vitest suites (`+4` regression tests covering `worldMeta`, `nextShipId` 2-ship collision, `skipInitialScan`, and `predecodedFog`), clean production build (`zero .js.map`), safe-DOM clean, and clean-room clean
+
+*Note: Counts reflect transcript totals captured immediately before writing this update to `docs/USAGE.md` (exact coordinator delta after turn 462 plus all 24 read-only review subagent transcripts).*

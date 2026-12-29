@@ -487,7 +487,7 @@ export class CampaignController {
     }
 
     const nextInv: InventoryState = { ...inventory, [item]: nextVal };
-    if (item === 'ships') {
+    if (item === 'ships' || item === 'men') {
       const cap = computeCarryCapacity(nextInv.men, nextInv.bearers, nextInv.ships, true);
       const load = computeCarryLoad(inventoryToCargoPool(nextInv));
       if (load > cap) {

@@ -404,6 +404,57 @@ describe('cargo transfer invariants', () => {
     const mooredState = makeSimpleState({ x: 24, y: 100, mode: 'ship' });
     expect(getTransferContext(world, mooredState, COLUMBUS_DEF)?.targetKind).toBe('ANCHOR_SHIP');
 
+    // Leaving cargo at ANCHOR_SHIP next to land creates a SHIP or CACHE (never deletes cargo)
+    const anchorState = makeSimpleState({ x: 24, y: 100, mode: 'ship' });
+    const anchorDrop = applyTransfer(
+      world,
+      anchorState,
+      { ...emptyCargoPool(), men: 80, foodWeeks: 40, goods: 150, gold: 400, ships: 3 },
+      { ...emptyCargoPool(), men: 20, foodWeeks: 12, goods: 50, gold: 100, ships: 1 },
+      null,
+      'ANCHOR_SHIP',
+    );
+    expect(anchorDrop.ok).toBe(true);
+    expect(anchorDrop.structuresChanged).toBe(true);
+    expect(anchorDrop.structureId).toBeTruthy();
+    const anchoredStruct = world.getStructure(anchorDrop.structureId!);
+    expect(anchoredStruct?.kind).toBe('SHIP');
+    expect(anchoredStruct?.cargo?.goods).toBe(50);
+    expect(anchoredStruct?.cargo?.foodWeeks).toBe(12);
+    expect(anchoredStruct?.cargo?.gold).toBe(100);
+    expect(anchorState.anchoredShipId).toBe(anchorDrop.structureId);
+
+    // Removing an earlier ship does not cause nextShipId collision on subsequent anchor
+    const anchorState2 = makeSimpleState({ x: 24, y: 100, mode: 'ship' });
+    const anchorDrop2 = applyTransfer(
+      world,
+      anchorState2,
+      { ...emptyCargoPool(), men: 90, foodWeeks: 47, goods: 180, gold: 450, ships: 3 },
+      { ...emptyCargoPool(), men: 10, foodWeeks: 5, goods: 20, gold: 50, ships: 1 },
+      null,
+      'ANCHOR_SHIP',
+    );
+    expect(anchorDrop2.ok).toBe(true);
+    expect(anchorDrop2.structureId).not.toBe(anchorDrop.structureId);
+    // Remove ship-1 so structures.length drops to 1 while ship-2 remains
+    world.removeStructure(anchorDrop.structureId!);
+    const anchorState3 = makeSimpleState({ x: 24, y: 100, mode: 'ship' });
+    const anchorDrop3 = applyTransfer(
+      world,
+      anchorState3,
+      { ...emptyCargoPool(), men: 90, foodWeeks: 47, goods: 170, gold: 450, ships: 3 },
+      { ...emptyCargoPool(), men: 10, foodWeeks: 5, goods: 30, gold: 50, ships: 1 },
+      null,
+      'ANCHOR_SHIP',
+    );
+    expect(anchorDrop3.ok).toBe(true);
+    expect(anchorDrop3.structureId).not.toBe(anchorDrop2.structureId);
+    expect(anchorDrop3.structureId).toBe('ship-3');
+    expect(world.getStructure(anchorDrop2.structureId!)?.cargo?.goods).toBe(20);
+    expect(world.getStructure(anchorDrop3.structureId!)?.cargo?.goods).toBe(30);
+    world.removeStructure(anchorDrop2.structureId!);
+    world.removeStructure(anchorDrop3.structureId!);
+
     // Cannot depart without a ship when in ship mode
     const noShip = applyTransfer(
       world,

@@ -95,6 +95,8 @@ export class VillageBar {
   private readonly goodsEl: HTMLDivElement;
   private readonly goodsListEl: HTMLElement;
   private readonly goodsCloseBtn: HTMLButtonElement;
+  private lastNegotiationSig = '';
+  private lastLocalGoodsSig = '';
 
   // Info / chips refs
   private readonly emblemEl: HTMLElement;
@@ -768,8 +770,15 @@ export class VillageBar {
   private renderNegotiation(neg: PendingItemNegotiation | null): void {
     if (!neg) {
       this.negotiationEl.hidden = true;
+      this.lastNegotiationSig = '';
       return;
     }
+    const sig = `${neg.itemName}|${neg.goldOffer}|${neg.foodOffer}|${neg.willUnlockClue}|${neg.bonusItem?.id ?? ''}|${neg.chiefQuote}`;
+    if (sig === this.lastNegotiationSig) {
+      this.negotiationEl.hidden = false;
+      return;
+    }
+    this.lastNegotiationSig = sig;
 
     this.negotiationItemEl.textContent = neg.itemName;
     this.negotiationQuoteEl.textContent = `“${neg.chiefQuote}”`;
@@ -809,6 +818,7 @@ export class VillageBar {
 
     if (!this.goodsOpen || !enc || enc.allowConquest) {
       this.goodsEl.hidden = true;
+      this.lastLocalGoodsSig = '';
       this.localGoodsBtn.classList.remove('is-active');
       this.localGoodsBtn.setAttribute('aria-expanded', 'false');
       return;
@@ -816,6 +826,13 @@ export class VillageBar {
 
     this.localGoodsBtn.classList.add('is-active');
     this.localGoodsBtn.setAttribute('aria-expanded', 'true');
+
+    const sig = `${enc.settlementId}|${inv?.gold ?? 0}|${enc.eliminated}|${interior?.inCombat}|${goods.map((g) => `${g.id}:${g.sold}:${g.costGold}`).join(',')}`;
+    if (sig === this.lastLocalGoodsSig) {
+      this.goodsEl.hidden = false;
+      return;
+    }
+    this.lastLocalGoodsSig = sig;
 
     const frag = document.createDocumentFragment();
     if (goods.length === 0) {

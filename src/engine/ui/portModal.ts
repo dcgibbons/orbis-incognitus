@@ -40,9 +40,9 @@ export interface PortModalCallbacks {
   onSetCourse?(x: number, y: number, label: string): void;
   onBookPassage(route: FastTravelRoute): { ok: boolean; error?: string };
   onSave(): { ok: boolean; savedAtIso?: string; error?: string };
-  onRestore(): { ok: boolean; error?: string };
+  onRestore(): Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onExport(): string;
-  onImport(jsonText: string): { ok: boolean; error?: string };
+  onImport(jsonText: string): Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onClose(): void;
 }
 
@@ -228,11 +228,13 @@ export class PortModal {
     this.restoreBtn = createEl('button', 'hud-btn', 'Restore Saved Log');
     this.restoreBtn.type = 'button';
     this.restoreBtn.addEventListener('click', () => {
-      const res = this.callbacks.onRestore();
-      this.banner = res.ok
-        ? { message: 'Expedition restored from Society archives.', kind: 'success' }
-        : { message: res.error || 'No save found.', kind: 'error' };
-      this.refresh();
+      void (async () => {
+        const res = await this.callbacks.onRestore();
+        this.banner = res.ok
+          ? { message: 'Expedition restored from Society archives.', kind: 'success' }
+          : { message: res.error || 'No save found.', kind: 'error' };
+        this.refresh();
+      })();
     });
 
     const exportBtn = createEl('button', 'hud-btn', 'Export Save (.json)');
@@ -310,6 +312,7 @@ export class PortModal {
   }
 
   public refresh(): void {
+    if (!this.openState) return;
     const state = this.callbacks.getState();
     const {
       hub,
@@ -672,7 +675,7 @@ export class PortModal {
     if (!file) return;
     try {
       const text = await file.text();
-      const res = this.callbacks.onImport(text);
+      const res = await this.callbacks.onImport(text);
       this.banner = res.ok
         ? { message: `Imported "${file.name}".`, kind: 'success' }
         : { message: res.error || 'Invalid save file.', kind: 'error' };
