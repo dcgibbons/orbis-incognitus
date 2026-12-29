@@ -383,8 +383,56 @@ export interface WorldMapData {
   landmarks: LandmarkRecord[];
   structures: Structure[];
   fieldSites?: FieldSite[];
+  megalithSites?: MegalithSite[];
   sourceLabel: string;
   seed?: string;
+}
+
+export type MegalithId =
+  | 'anatolia_pillars'
+  | 'cappadocia_vault'
+  | 'malta_gate'
+  | 'sundaland_hill'
+  | 'bimini_shelf'
+  | 'andean_citadel'
+  | 'amazon_geoglyphs'
+  | 'first_dawn_sanctuary';
+
+export type CelestialWindow = 'any' | 'equinox' | 'solstice';
+
+export interface MegalithSite {
+  id: MegalithId;
+  name: string;
+  region: string;
+  x: number;
+  y: number;
+  submerged: boolean;
+  isPrimeSanctuary: boolean;
+  requiredGearTags: string[];
+  celestialWindow: CelestialWindow;
+  tabletName: string;
+  loreSummary: string;
+  discovered: boolean;
+  decoded: boolean;
+}
+
+export interface BeforeIceStatus {
+  credibility: number;
+  grantLevel: number;
+  tabletsDecoded: number;
+  totalTablets: number;
+  triangulated: boolean;
+  sanctuaryX: number | null;
+  sanctuaryY: number | null;
+  keystoneRecovered: boolean;
+  congressPresented: boolean;
+  bathymetryUnlocked: boolean;
+  bathymetryActive: boolean;
+  deadlineYear: number;
+  expired: boolean;
+  victory: boolean;
+  rankTitle: string;
+  score: number;
 }
 
 export type ClockSpeed = 0 | 1 | 2 | 4;
@@ -585,7 +633,7 @@ export interface WaterfrontState {
   buildings: WaterfrontBuilding[];
   nearbyBuilding: WaterfrontBuildingId | null;
   enteredBuilding: WaterfrontBuildingId | null;
-  theme?: 'seville' | 'zanzibar';
+  theme?: 'seville' | 'zanzibar' | 'london';
   portName?: string;
 }
 
@@ -726,6 +774,8 @@ export interface SaveSnapshotV1 {
     victory: boolean;
     expired: boolean;
   };
+  megalithsDelta?: Array<{ id: string; discovered: boolean; decoded: boolean }>;
+  beforeIceMeta?: BeforeIceStatus;
 }
 
 export interface InputCommand {
@@ -842,4 +892,8 @@ export interface HudSnapshot {
   nearbyFieldSite: FieldSite | null;
   explorerHealth: ExplorerHealthState | null;
   livingstoneStatus: LivingstoneExpeditionStatus | null;
+  beforeIceStatus: BeforeIceStatus | null;
+  nearbyMegalith: MegalithSite | null;
+  bathymetryActive: boolean;
+  celestialSeasonLabel: string | null;
 }

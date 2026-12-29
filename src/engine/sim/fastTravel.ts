@@ -5,7 +5,7 @@
  * Boundary: zero Three.js or DOM imports.
  */
 
-import type { ExpeditionState, FastTravelRoute, Structure } from '../types.ts';
+import { TerrainId, type ExpeditionState, type FastTravelRoute, type Structure } from '../types.ts';
 import type { WorldMap } from '../world/worldMap.ts';
 import type { SimulationClock } from './clock.ts';
 import type { Inventory } from './inventory.ts';
@@ -42,6 +42,37 @@ export function getFastTravelRoutes(
   return routes;
 }
 
+function isWaterTile(tid: number): boolean {
+  return (
+    tid === TerrainId.DEEP_WATER ||
+    tid === TerrainId.MEDIUM_WATER ||
+    tid === TerrainId.SHALLOW_WATER
+  );
+}
+
+function findAdjacentWaterTile(
+  world: WorldMap,
+  cx: number,
+  cy: number,
+): { x: number; y: number } | null {
+  for (let r = 1; r <= 4; r++) {
+    for (let dy = -r; dy <= r; dy++) {
+      const y = cy + dy;
+      if (y < 0 || y >= world.height) continue;
+      for (let dx = -r; dx <= r; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+        const rawX = cx + dx;
+        if (!world.data.wrapX && (rawX < 0 || rawX >= world.width)) continue;
+        const x = Math.floor(world.normalizeX(rawX));
+        if (isWaterTile(world.getTerrain(x, y))) {
+          return { x, y };
+        }
+      }
+    }
+  }
+  return null;
+}
+
 export function executeFastTravel(
   world: WorldMap,
   expedition: ExpeditionState,
@@ -75,11 +106,52 @@ export function executeFastTravel(
     totalWeeks: cs.totalWeeks + route.travelWeeks,
   });
 
-  expedition.x = dest.x;
-  expedition.y = dest.y;
+  const hasVessel =
+    Boolean(world.data.megalithSites?.length) ||
+    inventory.raw.ships > 0 ||
+    Boolean(expedition.anchoredShipId);
+
+  if (hasVessel) {
+    if (expedition.anchoredShipId) {
+      const shipIdx = world.data.structures.findIndex(
+        (s) => s.id === expedition.anchoredShipId && s.kind === 'SHIP',
+      );
+      if (shipIdx >= 0) {
+        const ship = world.data.structures[shipIdx];
+        if (ship.cargo) {
+          if (ship.cargo.ships > 0) inventory.addShips(ship.cargo.ships);
+          if (ship.cargo.men > 0) inventory.addMen(ship.cargo.men);
+          if (ship.cargo.foodWeeks > 0) inventory.addFood(ship.cargo.foodWeeks);
+          if (ship.cargo.goods > 0) inventory.addGoods(ship.cargo.goods);
+          if (ship.cargo.gold > 0) inventory.addGold(ship.cargo.gold);
+        }
+        world.data.structures.splice(shipIdx, 1);
+      }
+      expedition.anchoredShipId = null;
+    }
+
+    if (inventory.raw.ships < 1) {
+      inventory.addShips(1);
+    }
+
+    const waterPt = findAdjacentWaterTile(world, Math.floor(dest.x), Math.floor(dest.y));
+    if (waterPt) {
+      expedition.x = waterPt.x;
+      expedition.y = waterPt.y;
+      expedition.mode = 'ship';
+    } else {
+      expedition.x = dest.x;
+      expedition.y = dest.y;
+      expedition.mode = 'land';
+    }
+  } else {
+    expedition.x = dest.x;
+    expedition.y = dest.y;
+    expedition.mode = 'land';
+  }
+
   expedition.vx = 0;
   expedition.vy = 0;
-  expedition.mode = 'land';
   expedition.autopilot = false;
   expedition.targetX = null;
   expedition.targetY = null;

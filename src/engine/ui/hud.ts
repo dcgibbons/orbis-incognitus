@@ -25,6 +25,9 @@ export interface HudCallbacks {
   onCollectFieldSite?(): void;
   onRestCamp?(): void;
   onUseMedicine?(): void;
+  onToggleBathymetry?(): void;
+  onExcavateMegalith?(): void;
+  onWaitMonth?(): void;
 }
 
 const MONTH_ABBR = [
@@ -166,6 +169,9 @@ export class HudController {
   private readonly collectSiteBtn: HTMLButtonElement;
   private readonly restCampBtn: HTMLButtonElement;
   private readonly useMedicineBtn: HTMLButtonElement;
+  private readonly bathymetryBtn: HTMLButtonElement;
+  private readonly excavateBtn: HTMLButtonElement;
+  private readonly waitMonthBtn: HTMLButtonElement;
 
   // Bottom-left ledger refs
   private readonly statShipsEl: HTMLElement;
@@ -185,6 +191,9 @@ export class HudController {
   private readonly relicChipEl: HTMLElement;
   private readonly healthChipEl: HTMLElement;
   private readonly feverChipEl: HTMLElement;
+  private readonly credibilityChipEl: HTMLElement;
+  private readonly tabletsChipEl: HTMLElement;
+  private readonly seasonChipEl: HTMLElement;
   private readonly discoverCountsEl: HTMLElement;
   private readonly nearestDotEl: HTMLElement;
   private readonly nearestLabelEl: HTMLElement;
@@ -411,7 +420,32 @@ export class HudController {
     this.collectSiteBtn.title = 'Inspect and collect nearby field site';
     this.collectSiteBtn.addEventListener('click', () => this.callbacks.onCollectFieldSite?.());
 
-    this.fieldRow.append(this.restCampBtn, this.useMedicineBtn, this.collectSiteBtn);
+    this.bathymetryBtn = createEl('button', 'hud-btn hud-btn-action', '−120m Lens (G)');
+    this.bathymetryBtn.type = 'button';
+    this.bathymetryBtn.hidden = true;
+    this.bathymetryBtn.title = 'Toggle −120 m Glacial Bathymetry Lens (G)';
+    this.bathymetryBtn.addEventListener('click', () => this.callbacks.onToggleBathymetry?.());
+
+    this.excavateBtn = createEl('button', 'hud-btn hud-btn-action hud-btn--accent', 'Excavate (X)');
+    this.excavateBtn.type = 'button';
+    this.excavateBtn.hidden = true;
+    this.excavateBtn.title = 'Survey and decode nearby Megalithic site (X)';
+    this.excavateBtn.addEventListener('click', () => this.callbacks.onExcavateMegalith?.());
+
+    this.waitMonthBtn = createEl('button', 'hud-btn hud-btn-action', 'Wait 1 Mo');
+    this.waitMonthBtn.type = 'button';
+    this.waitMonthBtn.hidden = true;
+    this.waitMonthBtn.title = 'Advance 1 month to reach Equinox/Solstice window';
+    this.waitMonthBtn.addEventListener('click', () => this.callbacks.onWaitMonth?.());
+
+    this.fieldRow.append(
+      this.restCampBtn,
+      this.useMedicineBtn,
+      this.collectSiteBtn,
+      this.bathymetryBtn,
+      this.excavateBtn,
+      this.waitMonthBtn,
+    );
 
     // Month seasonal latitude slider
     const monthRow = createEl('div', 'hud-tool-subrow');
@@ -526,12 +560,21 @@ export class HudController {
     this.healthChipEl.hidden = true;
     this.feverChipEl = createEl('span', 'hud-chip hud-chip--fever', 'FEVER');
     this.feverChipEl.hidden = true;
+    this.credibilityChipEl = createEl('span', 'hud-chip hud-mono', 'Credibility 0%');
+    this.credibilityChipEl.hidden = true;
+    this.tabletsChipEl = createEl('span', 'hud-chip hud-mono', 'Tablets 0/7');
+    this.tabletsChipEl.hidden = true;
+    this.seasonChipEl = createEl('span', 'hud-chip hud-chip--safe', '');
+    this.seasonChipEl.hidden = true;
     this.statusChipsEl.append(
       this.panickedChipEl,
       this.shipChipEl,
       this.missionChipEl,
       this.healthChipEl,
       this.feverChipEl,
+      this.credibilityChipEl,
+      this.tabletsChipEl,
+      this.seasonChipEl,
       this.handChipEl,
       this.canoeChipEl,
       this.relicChipEl,
@@ -684,17 +727,20 @@ export class HudController {
     this.statLoadCell.classList.toggle('hud-stat--warn', loadWarn);
 
     const isEp2 = snapshot.allowItemInHandBarter;
+    const isEp3 = snapshot.episodeId === 'before-the-ice';
     this.hubBtn.textContent = isEp2
       ? snapshot.nearbyPort
         ? `Port: ${snapshot.nearbyPort.label} (P)`
-        : 'Society Log (P)'
+        : isEp3
+          ? 'Congress Log (P)'
+          : 'Society Log (P)'
       : 'Hub / Pub (P)';
     this.packBtn.hidden = !isEp2;
     this.bearingsBtn.hidden = !isEp2;
     this.transferBtn.textContent = isEp2 ? 'Cache Hut (T)' : 'Transfer (T)';
     this.transferBtn.disabled = isEp2 ? false : !snapshot.canOpenTransfer;
-    this.boardShipBtn.hidden = isEp2 || !snapshot.canBoardShip;
-    this.boardShipBtn.disabled = isEp2 || !snapshot.canBoardShip;
+    this.boardShipBtn.hidden = (isEp2 && !isEp3) || !snapshot.canBoardShip;
+    this.boardShipBtn.disabled = (isEp2 && !isEp3) || !snapshot.canBoardShip;
 
     if (isEp2 && snapshot.equippedItemName) {
       this.handChipEl.textContent = `Hand: ${snapshot.equippedItemName}`;
@@ -735,11 +781,63 @@ export class HudController {
       } else {
         this.collectSiteBtn.hidden = true;
       }
+
+      if (isEp3 && snapshot.beforeIceStatus) {
+        const bi = snapshot.beforeIceStatus;
+        this.credibilityChipEl.textContent = `Credibility ${bi.credibility}%`;
+        this.credibilityChipEl.hidden = false;
+        this.tabletsChipEl.textContent = bi.triangulated
+          ? `Tablets ${bi.tabletsDecoded}/${bi.totalTablets} · TRIANGULATED`
+          : `Tablets ${bi.tabletsDecoded}/${bi.totalTablets}`;
+        this.tabletsChipEl.classList.toggle('hud-chip--relic', bi.triangulated);
+        this.tabletsChipEl.hidden = false;
+        if (snapshot.celestialSeasonLabel) {
+          this.seasonChipEl.textContent = `✦ ${snapshot.celestialSeasonLabel}`;
+          this.seasonChipEl.hidden = false;
+        } else {
+          this.seasonChipEl.hidden = true;
+        }
+        this.bathymetryBtn.hidden = false;
+        this.bathymetryBtn.classList.toggle('is-active', snapshot.bathymetryActive);
+        this.bathymetryBtn.textContent = snapshot.bathymetryActive
+          ? '−120m Lens ON (G)'
+          : '−120m Lens (G)';
+        if (snapshot.nearbyMegalith && !snapshot.nearbyMegalith.decoded) {
+          this.excavateBtn.textContent = `Excavate: ${snapshot.nearbyMegalith.name} (X)`;
+          this.excavateBtn.hidden = false;
+          const needsEquinox =
+            snapshot.nearbyMegalith.celestialWindow === 'equinox' &&
+            snapshot.month !== 2 &&
+            snapshot.month !== 8;
+          const needsSolstice =
+            snapshot.nearbyMegalith.celestialWindow === 'solstice' &&
+            snapshot.month !== 5 &&
+            snapshot.month !== 11;
+          this.waitMonthBtn.hidden = !(needsEquinox || needsSolstice);
+        } else {
+          this.excavateBtn.hidden = true;
+          this.waitMonthBtn.hidden = true;
+        }
+      } else {
+        this.credibilityChipEl.hidden = true;
+        this.tabletsChipEl.hidden = true;
+        this.seasonChipEl.hidden = true;
+        this.bathymetryBtn.hidden = true;
+        this.excavateBtn.hidden = true;
+        this.waitMonthBtn.hidden = true;
+      }
+
       this.fieldRow.hidden = false;
     } else {
       this.fieldRow.hidden = true;
       this.useMedicineBtn.hidden = true;
       this.collectSiteBtn.hidden = true;
+      this.credibilityChipEl.hidden = true;
+      this.tabletsChipEl.hidden = true;
+      this.seasonChipEl.hidden = true;
+      this.bathymetryBtn.hidden = true;
+      this.excavateBtn.hidden = true;
+      this.waitMonthBtn.hidden = true;
     }
 
     this.enterVillageBtn.hidden = !snapshot.canEnterVillage;
@@ -782,6 +880,9 @@ export class HudController {
       !anchored &&
       this.healthChipEl.hidden &&
       this.feverChipEl.hidden &&
+      this.credibilityChipEl.hidden &&
+      this.tabletsChipEl.hidden &&
+      this.seasonChipEl.hidden &&
       this.handChipEl.hidden &&
       this.canoeChipEl.hidden &&
       this.relicChipEl.hidden;

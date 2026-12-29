@@ -13,6 +13,7 @@ import {
   CultureId,
   FogLevel,
   TerrainId,
+  type BeforeIceStatus,
   type CargoPool,
   type ClueEntry,
   type DifficultyLevel,
@@ -23,6 +24,7 @@ import {
   type GameDefinition,
   type HudSnapshot,
   type LivingstoneExpeditionStatus,
+  type MegalithSite,
   type PaceMode,
   type Settlement,
   type Structure,
@@ -31,6 +33,7 @@ import {
   type TransportMode,
 } from '../types.ts';
 import type { WorldMap } from '../world/worldMap.ts';
+import { getCelestialSeasonLabel } from './beforeIce.ts';
 import { MONTH_NAMES, type SimulationClock } from './clock.ts';
 import {
   EncounterSession,
@@ -294,7 +297,30 @@ export class ExpeditionController {
   }
 
   private isLivingstoneMode(): boolean {
-    return this.def.actionPolicy.allowItemInHandBarter && !this.def.actionPolicy.allowConquest;
+    return this.def.id === 'livingstone' || (this.def.actionPolicy.allowItemInHandBarter && !this.def.actionPolicy.allowConquest && this.def.id !== 'before-the-ice');
+  }
+
+  private isBeforeIceMode(): boolean {
+    return this.def.id === 'before-the-ice';
+  }
+
+  private usesHubAndHealthRules(): boolean {
+    return this.isLivingstoneMode() || this.isBeforeIceMode();
+  }
+
+  private findNearbyMegalith(maxDistTiles = 2.4): MegalithSite | null {
+    const sites = this.world.data.megalithSites;
+    if (!sites || sites.length === 0) return null;
+    let best: MegalithSite | null = null;
+    let bestDist = maxDistTiles;
+    for (const site of sites) {
+      const d = this.world.distanceTiles(this.state.x, this.state.y, site.x, site.y);
+      if (d <= bestDist) {
+        best = site;
+        bestDist = d;
+      }
+    }
+    return best;
   }
 
   private hasItemTag(tag: string): boolean {
@@ -450,7 +476,7 @@ export class ExpeditionController {
     this.state.missionsBuilt = 0;
     this.state.fortsBuilt = 0;
     this.state.incaEmpireClaimed = false;
-    this.state.health = this.isLivingstoneMode() ? createInitialExplorerHealth() : undefined;
+    this.state.health = this.usesHubAndHealthRules() ? createInitialExplorerHealth() : undefined;
     this.state.scores = {
       land: 0,
       rivers: 0,
@@ -508,7 +534,7 @@ export class ExpeditionController {
     // Reset voyage treatment tallies while preserving persistent world outposts/empire state.
     this.state.peacefulVisits = 0;
     this.state.hostileActs = 0;
-    this.state.health = this.isLivingstoneMode() ? createInitialExplorerHealth() : undefined;
+    this.state.health = this.usesHubAndHealthRules() ? createInitialExplorerHealth() : undefined;
 
     this.revealAroundParty();
     this.markCurrentHubVisited();
@@ -646,7 +672,7 @@ export class ExpeditionController {
       let bestY: number | null = null;
       let bestScore = -Infinity;
       const allowLandfall =
-        !this.isLivingstoneMode() && this.state.mode === 'ship' && this.rng.chance(0.2);
+        this.def.id === 'columbus' && this.state.mode === 'ship' && this.rng.chance(0.2);
       const lastSettlement =
         this.lastAutoEnteredSettlementId !== null
           ? this.world.data.settlements.find((s) => s.id === this.lastAutoEnteredSettlementId)
@@ -664,7 +690,7 @@ export class ExpeditionController {
         if (Math.abs(lat) >= 52) continue;
 
         // Keep Columbus observer exploring west instead of bouncing into home port corridor
-        if (!this.isLivingstoneMode() && cx >= this.world.width - 14) continue;
+        if (this.def.id === 'columbus' && cx >= this.world.width - 14) continue;
 
         // On land, avoid re-targeting the village we just departed
         if (
@@ -730,7 +756,7 @@ export class ExpeditionController {
         continue;
       }
 
-      if (this.isLivingstoneMode() && this.state.health) {
+      if (this.usesHubAndHealthRules() && this.state.health) {
         const tx = Math.floor(this.world.normalizeX(this.state.x));
         const ty = Math.floor(this.state.y);
         let starving = false;
@@ -1240,7 +1266,7 @@ export class ExpeditionController {
     this.state.incaEmpireClaimed = next.incaEmpireClaimed;
     this.state.health = next.health
       ? { ...next.health }
-      : this.isLivingstoneMode()
+      : this.usesHubAndHealthRules()
         ? createInitialExplorerHealth()
         : undefined;
 
@@ -1589,7 +1615,7 @@ export class ExpeditionController {
         }
 
         // Auto-enter Episode II colonial port / rail ticket office when stepping onto it
-        if (this.isLivingstoneMode() && !this.demoMode) {
+        if (this.usesHubAndHealthRules() && !this.demoMode) {
           const steppedHub =
             this.world.findNearbyStructure(this.stepToX, this.stepToY, 0.9, 'PORT') ??
             this.world.findNearbyStructure(this.stepToX, this.stepToY, 0.9, 'TICKET_OFFICE');
@@ -1619,7 +1645,7 @@ export class ExpeditionController {
           this.rng,
           this.inventory.raw.men,
         );
-        if (this.isLivingstoneMode() && this.state.health) {
+        if (this.usesHubAndHealthRules() && this.state.health) {
           if (hazard.casualties > 0) {
             const baseRaw =
               terrainId === TerrainId.MOUNTAIN
@@ -1711,7 +1737,7 @@ export class ExpeditionController {
             this.rng,
           );
           if (ambush.triggered && ambush.casualties > 0) {
-            if (this.isLivingstoneMode() && this.state.health) {
+            if (this.usesHubAndHealthRules() && this.state.health) {
               const dmg = applyExplorerHazardDamage(
                 this.state.health,
                 16 + this.state.pace * 3,
@@ -1942,6 +1968,46 @@ export class ExpeditionController {
         });
       }
     }
+
+    // 5. Megalithic Sites (Episode III)
+    if (data.megalithSites && data.megalithSites.length > 0) {
+      for (const site of data.megalithSites) {
+        if (site.discovered) continue;
+        const radius = site.isPrimeSanctuary ? 2.5 : DISCOVERY_PROXIMITY_TILES;
+        if (this.world.distanceTiles(tx, ty, site.x, site.y) <= radius) {
+          site.discovered = true;
+          const points = 150;
+          this.state.scores.special += points;
+          const windowHint =
+            site.celestialWindow === 'equinox'
+              ? ' · Equinox (MAR/SEP)'
+              : site.celestialWindow === 'solstice'
+                ? ' · Solstice (JUN/DEC)'
+                : '';
+          const title = site.name.toUpperCase();
+          const detail = `${site.region} (${site.x}, ${site.y}) · Gear: ${site.requiredGearTags.join(', ')}${windowHint}. +${points} pts`;
+          this.events.emit({
+            type: 'discovery',
+            payload: {
+              kind: 'landmark',
+              title,
+              detail,
+              x: site.x,
+              y: site.y,
+              points,
+            },
+          });
+          this.journal.addEntry({
+            dateLabel,
+            category: 'discovery',
+            title,
+            detail,
+            x: site.x,
+            y: site.y,
+          });
+        }
+      }
+    }
   }
 
   buildHudSnapshot(
@@ -1955,6 +2021,8 @@ export class ExpeditionController {
       hasPubSave?: boolean;
       inEurope?: boolean;
       livingstoneStatus?: LivingstoneExpeditionStatus | null;
+      beforeIceStatus?: BeforeIceStatus | null;
+      bathymetryActive?: boolean;
     },
   ): HudSnapshot {
     const clockState = this.clock.getState();
@@ -2080,12 +2148,21 @@ export class ExpeditionController {
       packItemCount: this.inventory.getItemCount(),
       burdenedWithCanoe: this.isBurdenedWithCanoe(),
       nearbyPort:
-        this.world.findNearbyStructure(this.state.x, this.state.y, 2.2, 'PORT') ??
+        this.world.findNearbyStructure(
+          this.state.x,
+          this.state.y,
+          this.isBeforeIceMode() ? 2.5 : 2.2,
+          'PORT',
+        ) ??
         this.world.findNearbyStructure(this.state.x, this.state.y, 2.2, 'TICKET_OFFICE'),
       nearbyCacheHut: this.world.findNearbyStructure(this.state.x, this.state.y, 1.8, 'CACHE_HUT'),
       nearbyFieldSite: this.findNearbyFieldSite(1.8),
       explorerHealth: this.state.health ? { ...this.state.health } : null,
       livingstoneStatus: campaignMeta?.livingstoneStatus ?? null,
+      beforeIceStatus: campaignMeta?.beforeIceStatus ?? null,
+      nearbyMegalith: this.findNearbyMegalith(2.4),
+      bathymetryActive: Boolean(campaignMeta?.bathymetryActive),
+      celestialSeasonLabel: this.isBeforeIceMode() ? getCelestialSeasonLabel(clockState.month) : null,
     };
   }
 }

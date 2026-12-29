@@ -30,8 +30,18 @@ const ZANZIBAR_BUTTONS: ReadonlyArray<BuildingButtonDef> = [
   { id: 'pub', label: 'Ticket Office', walkTitle: 'Walk to Ticket Office', promptLabel: 'Enter Ticket Office', enterLabel: 'Enter' },
 ];
 
-function getButtonDefs(theme?: 'seville' | 'zanzibar'): ReadonlyArray<BuildingButtonDef> {
-  return theme === 'zanzibar' ? ZANZIBAR_BUTTONS : SEVILLE_BUTTONS;
+const LONDON_BUTTONS: ReadonlyArray<BuildingButtonDef> = [
+  { id: 'ship', label: 'Pier', walkTitle: 'Walk to Steamer & Seaplane Pier', promptLabel: 'Return to Survey Vessel', enterLabel: 'Depart' },
+  { id: 'outfit', label: 'Outfitter', walkTitle: 'Walk to Expedition Outfitter', promptLabel: 'Enter Outfitter', enterLabel: 'Enter' },
+  { id: 'palace', label: 'Congress', walkTitle: 'Walk to Antiquarian Congress', promptLabel: 'Enter Congress', enterLabel: 'Enter' },
+  { id: 'home', label: 'Hotel', walkTitle: 'Walk to Harbor Hotel', promptLabel: 'Enter Harbor Hotel', enterLabel: 'Enter' },
+  { id: 'pub', label: 'Charter', walkTitle: 'Walk to Charter Office', promptLabel: 'Enter Charter Office', enterLabel: 'Enter' },
+];
+
+function getButtonDefs(theme?: 'seville' | 'zanzibar' | 'london'): ReadonlyArray<BuildingButtonDef> {
+  if (theme === 'london') return LONDON_BUTTONS;
+  if (theme === 'zanzibar') return ZANZIBAR_BUTTONS;
+  return SEVILLE_BUTTONS;
 }
 
 function createEl<K extends keyof HTMLElementTagNameMap>(

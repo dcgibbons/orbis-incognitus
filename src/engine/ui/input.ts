@@ -13,6 +13,8 @@ export interface InputCallbacks {
   onAskBearers?: () => void;
   onOpenEurope?: () => void;
   onOpenPack?: () => void;
+  onToggleBathymetry?: () => void;
+  onExcavateMegalith?: () => void;
   onStrike?: () => void;
   shouldInterceptSpace?: () => boolean;
   onEscape?: () => void;
@@ -214,6 +216,12 @@ export class InputController {
         break;
       case 'KeyI':
         this.callbacks.onOpenPack?.();
+        break;
+      case 'KeyG':
+        this.callbacks.onToggleBathymetry?.();
+        break;
+      case 'KeyX':
+        this.callbacks.onExcavateMegalith?.();
         break;
       case 'BracketLeft':
         this.stepSpeed(-1);

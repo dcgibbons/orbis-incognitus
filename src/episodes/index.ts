@@ -40,10 +40,10 @@ export const EPISODES: readonly EpisodeInfo[] = [
     id: 'before-the-ice',
     number: 'III',
     title: 'Before the Ice',
-    era: 'c. 12,000 BCE',
+    era: '1920–1939',
     tagline:
-      'Sail and hike forgotten pre-glacial continents to uncover lost civilizations before the thaw.',
-    status: 'coming_soon',
+      'Circumnavigate the 1920s globe, scan drowned Ice Age shelves, align megaliths at solstices, and prove a lost civilization before 1939.',
+    status: 'playable',
     definition: BEFORE_THE_ICE_DEF,
   },
 ] as const;

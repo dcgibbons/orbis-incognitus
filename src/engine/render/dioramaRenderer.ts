@@ -218,6 +218,8 @@ export class DioramaRenderer {
 
   private fogEnabled: boolean;
   private month: number;
+  private bathymetryLens = false;
+  private triangulated = false;
   private elapsedSeconds = 0;
 
   private pendingFullRebuild = false;
@@ -527,6 +529,7 @@ export class DioramaRenderer {
     const result = buildChunkGeometry(this.world, cx, cy, {
       fogEnabled: this.fogEnabled,
       month: this.month,
+      bathymetryLens: this.bathymetryLens,
     });
 
     if (!result.hasGeometry || !result.geometry) {
@@ -662,11 +665,29 @@ export class DioramaRenderer {
     return this.cameraController.getZoomState();
   }
 
-  /** Rebuilds dynamic structure miniatures (ships, caches, forts, missions), field site markers, and fast-travel route lines without rebuilding static terrain. */
+  /** Rebuilds dynamic structure miniatures (ships, caches, forts, missions), field site markers, megaliths, and fast-travel route lines without rebuilding static terrain. */
   refreshStructures(): void {
     if (!this.world) return;
     this.props.refreshStructures(this.world, this.fogEnabled);
     this.props.refreshFieldSitesAndRoutes(this.world, this.fogEnabled);
+    this.props.refreshMegaliths(this.world, this.fogEnabled, this.bathymetryLens, this.triangulated);
+  }
+
+  /** Toggles the −120 m Glacial Bathymetry Lens overlay for Episode III (rebuilds terrain chunks & submerged megaliths). */
+  setBathymetryLens(enabled: boolean): void {
+    if (this.bathymetryLens === enabled) return;
+    this.bathymetryLens = enabled;
+    if (this.world) {
+      this.pendingFullRebuild = true;
+      this.props.refreshMegaliths(this.world, this.fogEnabled, this.bathymetryLens, this.triangulated);
+    }
+  }
+
+  /** Updates MegalithSite markers and glowing Precessional Triangulation arcs to the Prime Sanctuary. */
+  refreshMegaliths(triangulated: boolean): void {
+    this.triangulated = triangulated;
+    if (!this.world) return;
+    this.props.refreshMegaliths(this.world, this.fogEnabled, this.bathymetryLens, this.triangulated);
   }
 
   /** Triggers a brief (~0.35s) subtle camera micro-shake and warm amber-crimson directional flash. */

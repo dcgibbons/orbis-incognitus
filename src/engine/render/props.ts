@@ -408,6 +408,8 @@ export class WorldProps {
   readonly structureGroup = new THREE.Group();
   readonly fieldSiteGroup = new THREE.Group();
   readonly routeLineGroup = new THREE.Group();
+  readonly megalithGroup = new THREE.Group();
+  readonly triangulationGroup = new THREE.Group();
   private readonly specialAuraGroup = new THREE.Group();
   private readonly spotBeaconGroup = new THREE.Group();
 
@@ -459,6 +461,23 @@ export class WorldProps {
   private routeMats: THREE.Material[] = [];
   private routeArcs: RouteArcEntry[] = [];
 
+  private megalithGeos: THREE.BufferGeometry[] = [];
+  private megalithMats: THREE.Material[] = [];
+  private megalithEntries: Array<{
+    siteId: string;
+    x: number;
+    y: number;
+    submerged: boolean;
+    decoded: boolean;
+    isPrime: boolean;
+    group: THREE.Group;
+    ring: THREE.Mesh;
+    ringMat: THREE.MeshBasicMaterial;
+    phase: number;
+  }> = [];
+  private lastBathymetryLens = false;
+  private lastTriangulated = false;
+
   private dummy = new THREE.Object3D();
   private tempColor = new THREE.Color();
 
@@ -469,12 +488,16 @@ export class WorldProps {
     this.spotBeaconGroup.name = 'SpottedVillageBeacons';
     this.fieldSiteGroup.name = 'FieldSiteMarkers';
     this.routeLineGroup.name = 'FastTravelRouteLines';
+    this.megalithGroup.name = 'MegalithSites';
+    this.triangulationGroup.name = 'PrecessionalTriangulationArcs';
     this.group.add(
       this.structureGroup,
       this.specialAuraGroup,
       this.spotBeaconGroup,
       this.fieldSiteGroup,
       this.routeLineGroup,
+      this.megalithGroup,
+      this.triangulationGroup,
     );
   }
 
@@ -2246,6 +2269,7 @@ export class WorldProps {
     this.updateSpotBeacons(world ?? this.lastWorld, timeSeconds);
     this.updateFieldSites(world ?? this.lastWorld, fogEnabled, timeSeconds);
     this.updateRoutes(world ?? this.lastWorld, fogEnabled);
+    this.updateMegaliths(world ?? this.lastWorld, fogEnabled, timeSeconds);
 
     for (let i = 0; i < this.animatedShips.length; i++) {
       const ship = this.animatedShips[i];
@@ -2276,7 +2300,9 @@ export class WorldProps {
         child !== this.specialAuraGroup &&
         child !== this.spotBeaconGroup &&
         child !== this.fieldSiteGroup &&
-        child !== this.routeLineGroup
+        child !== this.routeLineGroup &&
+        child !== this.megalithGroup &&
+        child !== this.triangulationGroup
       ) {
         this.group.remove(child);
       }
@@ -2307,9 +2333,186 @@ export class WorldProps {
     this.lostMaterial = null;
   }
 
+  private clearMegaliths(): void {
+    while (this.megalithGroup.children.length > 0) {
+      this.megalithGroup.remove(this.megalithGroup.children[0]);
+    }
+    while (this.triangulationGroup.children.length > 0) {
+      this.triangulationGroup.remove(this.triangulationGroup.children[0]);
+    }
+    for (const g of this.megalithGeos) g.dispose();
+    for (const m of this.megalithMats) m.dispose();
+    this.megalithGeos = [];
+    this.megalithMats = [];
+    this.megalithEntries = [];
+  }
+
+  /** Renders Episode III Megalithic T-pillars/monoliths and golden Precessional Triangulation arcs. */
+  refreshMegaliths(
+    world: WorldQueryLike,
+    fogEnabled: boolean,
+    bathymetryLens: boolean,
+    triangulated: boolean,
+  ): void {
+    this.clearMegaliths();
+    this.lastBathymetryLens = bathymetryLens;
+    this.lastTriangulated = triangulated;
+    const sites = world.data.megalithSites;
+    if (!sites || sites.length === 0) return;
+
+    const plinthGeo = new THREE.CylinderGeometry(0.46, 0.56, 0.22, 6);
+    const pillarGeo = new THREE.BoxGeometry(0.16, 0.72, 0.12);
+    const lintelGeo = new THREE.BoxGeometry(0.46, 0.12, 0.16);
+    const ringGeo = new THREE.RingGeometry(0.55, 0.76, 20);
+    ringGeo.rotateX(-Math.PI / 2);
+    this.megalithGeos.push(plinthGeo, pillarGeo, lintelGeo, ringGeo);
+
+    const landStoneMat = new THREE.MeshStandardMaterial({
+      color: 0xd0c2a2,
+      roughness: 0.78,
+      metalness: 0.08,
+    });
+    const decodedStoneMat = new THREE.MeshStandardMaterial({
+      color: 0xf0c95e,
+      emissive: 0x8f6218,
+      emissiveIntensity: 0.45,
+      roughness: 0.45,
+      metalness: 0.35,
+    });
+    const submergedStoneMat = new THREE.MeshStandardMaterial({
+      color: 0x62c7c2,
+      emissive: 0x1d686b,
+      emissiveIntensity: 0.48,
+      roughness: 0.42,
+      metalness: 0.25,
+    });
+    this.megalithMats.push(landStoneMat, decodedStoneMat, submergedStoneMat);
+
+    for (let i = 0; i < sites.length; i++) {
+      const site = sites[i];
+      const surfY = Math.max(
+        0.04,
+        getTileSurfaceY(
+          world.getTerrain(site.x, site.y),
+          world.getElevation(site.x, site.y),
+          site.x,
+          site.y,
+          false,
+        ),
+      );
+      const liftY = site.submerged && bathymetryLens ? Math.max(surfY, 0.2) : surfY;
+
+      const grp = new THREE.Group();
+      grp.position.set(site.x + 0.5, liftY, site.y + 0.5);
+
+      const mat = site.decoded
+        ? decodedStoneMat
+        : site.submerged
+          ? submergedStoneMat
+          : landStoneMat;
+      const plinth = new THREE.Mesh(plinthGeo, mat);
+      plinth.position.y = 0.11;
+      grp.add(plinth);
+
+      // Iconic pair of T-shaped megalith pillars + capstone lintel
+      const pL = new THREE.Mesh(pillarGeo, mat);
+      pL.position.set(-0.18, 0.48, 0);
+      const pR = new THREE.Mesh(pillarGeo, mat);
+      pR.position.set(0.18, 0.48, 0);
+      const cap = new THREE.Mesh(lintelGeo, mat);
+      cap.position.set(0, 0.88, 0);
+      grp.add(pL, pR, cap);
+
+      if (site.isPrimeSanctuary) {
+        grp.scale.set(1.35, 1.35, 1.35);
+      }
+
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: site.decoded ? 0xf6d56f : site.submerged ? 0x5ee0d7 : 0xe5b85c,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      this.megalithMats.push(ringMat);
+      const ring = new THREE.Mesh(ringGeo, ringMat);
+      ring.position.y = 0.06;
+      grp.add(ring);
+
+      this.megalithGroup.add(grp);
+      this.megalithEntries.push({
+        siteId: site.id,
+        x: site.x,
+        y: site.y,
+        submerged: site.submerged,
+        decoded: site.decoded,
+        isPrime: site.isPrimeSanctuary,
+        group: grp,
+        ring,
+        ringMat,
+        phase: i * 0.9,
+      });
+    }
+
+    // Golden Precessional Triangulation Arcs from decoded sites to Prime Sanctuary
+    if (triangulated) {
+      const prime = sites.find((s) => s.isPrimeSanctuary);
+      if (prime) {
+        const arcMat = new THREE.LineBasicMaterial({
+          color: 0xf4cf58,
+          transparent: true,
+          opacity: 0.88,
+          depthWrite: false,
+        });
+        this.megalithMats.push(arcMat);
+        for (const site of sites) {
+          if (!site.decoded || site.isPrimeSanctuary) continue;
+          if (world.data.wrapX && Math.abs(prime.x - site.x) > world.width * 0.5) continue;
+          const start = new THREE.Vector3(site.x + 0.5, 0.9, site.y + 0.5);
+          const end = new THREE.Vector3(prime.x + 0.5, 1.2, prime.y + 0.5);
+          const mid = new THREE.Vector3(
+            (start.x + end.x) * 0.5,
+            Math.min(18, 4 + Math.hypot(end.x - start.x, end.z - start.z) * 0.14),
+            (start.z + end.z) * 0.5,
+          );
+          const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
+          const geo = new THREE.BufferGeometry().setFromPoints(curve.getPoints(32));
+          this.megalithGeos.push(geo);
+          this.triangulationGroup.add(new THREE.Line(geo, arcMat));
+        }
+      }
+    }
+
+    this.updateMegaliths(world, fogEnabled, this.lastTimeSeconds);
+  }
+
+  private updateMegaliths(
+    world: WorldQueryLike | null,
+    fogEnabled: boolean,
+    timeSeconds: number,
+  ): void {
+    if (!world || this.megalithEntries.length === 0) return;
+    for (const entry of this.megalithEntries) {
+      const fog = fogEnabled ? world.getFog(entry.x, entry.y) : FogLevel.VISIBLE;
+      const visible =
+        !fogEnabled ||
+        entry.decoded ||
+        (entry.isPrime && this.lastTriangulated) ||
+        (entry.submerged && this.lastBathymetryLens && fog !== FogLevel.UNCHARTED) ||
+        fog >= FogLevel.RUMORED;
+      entry.group.visible = visible;
+      if (!visible) continue;
+      const wave = 0.5 + 0.5 * Math.sin(timeSeconds * 2.4 + entry.phase);
+      const s = 0.94 + 0.24 * wave;
+      entry.ring.scale.set(s, 1, s);
+      entry.ringMat.opacity = 0.42 + 0.42 * wave;
+    }
+  }
+
   dispose(): void {
     this.clearMeshes();
     this.clearStructures();
     this.clearFieldSitesAndRoutes();
+    this.clearMegaliths();
   }
 }

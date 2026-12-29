@@ -1,7 +1,7 @@
 import { CultureId } from '../types.ts';
 import type { DiscoveryPayload, TransportMode } from '../types.ts';
 
-export type MusicMode = 'off' | 'title' | 'seville' | 'ocean' | 'village' | 'interior' | 'port';
+export type MusicMode = 'off' | 'title' | 'seville' | 'ocean' | 'village' | 'interior' | 'port' | 'ancient';
 
 const MASTER_GAIN = 0.95;
 const MUSIC_BUS_GAIN = 0.44;
@@ -132,6 +132,15 @@ const AMBIENT_PROFILES: Record<MusicMode, AmbientProfile> = {
     lfoFilterDepth: 110,
     lfoGainFreq: 0.065,
     lfoGainDepth: 0.018,
+  },
+  ancient: {
+    cutoff: 440,
+    q: 0.72,
+    gain: 0.056,
+    lfoFilterFreq: 0.075,
+    lfoFilterDepth: 135,
+    lfoGainFreq: 0.06,
+    lfoGainDepth: 0.022,
   },
 };
 
@@ -1087,6 +1096,28 @@ export class AudioSynth {
     });
   }
 
+  /** Crisp echo-sounder ping for the −120 m Glacial Bathymetry Lens & Diving Bell. */
+  public playSonarPing(): void {
+    this.withAudio((ctx, master) => {
+      const t = ctx.currentTime;
+      this.playTone(t, 1320, 1295, 0.58, 'sine', 0.14, master);
+      this.playTone(t + 0.02, 2640, 2610, 0.24, 'sine', 0.045, master);
+      this.playTone(t + 0.34, 1312, 1290, 0.36, 'sine', 0.055, master);
+    });
+  }
+
+  /** Shimmering harmonic precessional chord for decoding a Megalith Star-Tablet or Triangulation. */
+  public playSolsticeChord(): void {
+    this.withAudio((ctx, master) => {
+      const t = ctx.currentTime;
+      const freqs = [NOTE.D4, NOTE.A4, NOTE.Fs5, NOTE.A5, NOTE.D6];
+      for (let i = 0; i < freqs.length; i++) {
+        this.playTone(t + i * 0.075, freqs[i], freqs[i], 1.65 - i * 0.12, 'triangle', 0.085 - i * 0.008, master);
+      }
+      this.playTone(t, NOTE.D3, NOTE.D3, 1.8, 'sine', 0.09, master);
+    });
+  }
+
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -1341,9 +1372,38 @@ export class AudioSynth {
         return this.scheduleInteriorStep(step, t, bus);
       case 'port':
         return this.schedulePortStep(step, t, bus);
+      case 'ancient':
+        return this.scheduleAncientStep(step, t, bus);
       case 'off':
         return 0.5;
     }
+  }
+
+  /** 1920s archaeological mystery ostinato: deep pulse + celesta/harp precessional motif. */
+  private scheduleAncientStep(step: number, t: number, bus: GainNode): number {
+    const stepDur = 0.42;
+    const motif: ReadonlyArray<number> = [
+      NOTE.A3, NOTE.E4, NOTE.C5, NOTE.B4,
+      NOTE.A4, NOTE.E4, NOTE.F4, NOTE.D4,
+      NOTE.E4, NOTE.B4, NOTE.G4, NOTE.E4,
+      NOTE.A4, NOTE.C5, NOTE.E5, NOTE.B4,
+    ];
+    const bass: ReadonlyArray<number> = [NOTE.A2, NOTE.F3, NOTE.G3, NOTE.E3];
+    const idx = step % 16;
+    const bar = Math.floor(idx / 4);
+    const freq = motif[idx];
+
+    this.playTone(t, freq, freq * 0.998, 0.52, 'triangle', 0.052, bus);
+    if (idx % 2 === 0) {
+      this.playTone(t, freq * 2, freq * 2, 0.24, 'sine', 0.022, bus);
+    }
+    if (idx % 4 === 0) {
+      this.playTone(t, bass[bar], bass[bar], 1.45, 'sine', 0.068, bus);
+    }
+    if (step % 32 === 12) {
+      this.playTone(t, 1320, 1300, 0.48, 'sine', 0.028, bus);
+    }
+    return stepDur;
   }
 
   /** Compass-rose harp/marimba D-major pentatonic ostinato. */

@@ -22,6 +22,7 @@ const RGB_RIVER_EDGE = hexToRgb(PALETTE.RIVER_EDGE);
 export interface ChunkBuildOptions {
   fogEnabled: boolean;
   month: number;
+  bathymetryLens?: boolean;
 }
 
 export interface ChunkBuildResult {
@@ -152,7 +153,13 @@ function pushQuad(
   }
 }
 
-function getNeighborTopY(world: WorldQueryLike, nx: number, ny: number, fogEnabled: boolean): {
+function getNeighborTopY(
+  world: WorldQueryLike,
+  nx: number,
+  ny: number,
+  fogEnabled: boolean,
+  bathymetryLens = false,
+): {
   topY: number;
   inBounds: boolean;
   isWater: boolean;
@@ -173,10 +180,13 @@ function getNeighborTopY(world: WorldQueryLike, nx: number, ny: number, fogEnabl
   const uncharted = fog === FogLevel.UNCHARTED;
   const terrain = world.getTerrain(wx, ny);
   const elev = world.getElevation(wx, ny);
+  const showShelf = bathymetryLens && !uncharted && isWaterTerrain(terrain) && elev > -0.26;
   return {
-    topY: getTileSurfaceY(terrain, elev, wx, ny, uncharted),
+    topY: showShelf
+      ? 0.13 + (elev + 0.26) * 0.45
+      : getTileSurfaceY(terrain, elev, wx, ny, uncharted),
     inBounds: true,
-    isWater: !uncharted && isWaterTerrain(terrain),
+    isWater: !uncharted && isWaterTerrain(terrain) && !showShelf,
     isRiver: !uncharted && isRiverTerrain(terrain),
     isUncharted: uncharted,
   };
@@ -192,7 +202,7 @@ export function buildChunkGeometry(
   chunkY: number,
   options: ChunkBuildOptions,
 ): ChunkBuildResult {
-  const { fogEnabled, month } = options;
+  const { fogEnabled, month, bathymetryLens = false } = options;
 
   if (isChunkEmptyDeepOcean(world, chunkX, chunkY, fogEnabled)) {
     return { geometry: null, hasGeometry: false };
@@ -221,7 +231,11 @@ export function buildChunkGeometry(
       }
 
       const elev = world.getElevation(x, y);
-      const topY = getTileSurfaceY(terrain, elev, x, y, uncharted);
+      const showBathymetryShelf =
+        bathymetryLens && !uncharted && isWaterTerrain(terrain) && elev > -0.26;
+      const topY = showBathymetryShelf
+        ? 0.13 + (elev + 0.26) * 0.45
+        : getTileSurfaceY(terrain, elev, x, y, uncharted);
 
       let r: number;
       let g: number;
@@ -244,6 +258,18 @@ export function buildChunkGeometry(
           r = RGB_FOG_BASE.r + vJitter;
           g = RGB_FOG_BASE.g + vJitter;
           b = RGB_FOG_BASE.b + vJitter;
+        }
+      } else if (showBathymetryShelf) {
+        // Luminous glacial bathymetry cyan-chalk with subtle depth contours (−120 m lens)
+        const depthT = clamp((elev + 0.26) / 0.24, 0, 1);
+        const contour = Math.abs((depthT * 4) % 1 - 0.5) < 0.08 ? 0.07 : 0;
+        r = 0.28 + depthT * 0.34 + contour;
+        g = 0.66 + depthT * 0.22 + contour;
+        b = 0.68 + depthT * 0.16 + contour;
+        if (rumored) {
+          r = r * 0.72 + RGB_FOG_RUMOR.r * 0.28;
+          g = g * 0.72 + RGB_FOG_RUMOR.g * 0.28;
+          b = b * 0.72 + RGB_FOG_RUMOR.b * 0.28;
         }
       } else {
         const rgb = getSeasonalTileColor(terrain, elev, latDeg, month, coordJitter(x, y, 13));
@@ -288,10 +314,10 @@ export function buildChunkGeometry(
       );
 
       // Cardinal neighbor skirts for tactile stepped wood-block/cut-card relief.
-      const nNorth = getNeighborTopY(world, x, y - 1, fogEnabled);
-      const nSouth = getNeighborTopY(world, x, y + 1, fogEnabled);
-      const nWest = getNeighborTopY(world, x - 1, y, fogEnabled);
-      const nEast = getNeighborTopY(world, x + 1, y, fogEnabled);
+      const nNorth = getNeighborTopY(world, x, y - 1, fogEnabled, bathymetryLens);
+      const nSouth = getNeighborTopY(world, x, y + 1, fogEnabled, bathymetryLens);
+      const nWest = getNeighborTopY(world, x - 1, y, fogEnabled, bathymetryLens);
+      const nEast = getNeighborTopY(world, x + 1, y, fogEnabled, bathymetryLens);
 
       const waterTile = !uncharted && isWaterTerrain(terrain);
       const riverTile = !uncharted && isRiverTerrain(terrain);

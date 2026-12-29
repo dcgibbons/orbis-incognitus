@@ -5,7 +5,7 @@
  * Boundary: zero Three.js or DOM imports.
  */
 
-import type { RumorNode, SaveSnapshotV1, Structure } from '../types.ts';
+import type { BeforeIceStatus, RumorNode, SaveSnapshotV1, Structure } from '../types.ts';
 import type { WorldMap } from '../world/worldMap.ts';
 import type { CampaignController } from './campaign.ts';
 import type { SimulationClock } from './clock.ts';
@@ -31,6 +31,7 @@ export interface CreateSaveArgs {
   savedAtIso?: string;
   rumorGraph?: readonly RumorNode[];
   livingstoneMeta?: SaveSnapshotV1['livingstoneMeta'];
+  beforeIceMeta?: BeforeIceStatus;
 }
 
 export interface ApplySaveArgs {
@@ -177,6 +178,15 @@ export function createSaveSnapshot(args: CreateSaveArgs): SaveSnapshotV1 {
     ? args.rumorGraph.filter((n) => n.discovered).map((n) => n.id)
     : undefined;
 
+  const megalithsDelta =
+    world.data.megalithSites && world.data.megalithSites.length > 0
+      ? world.data.megalithSites.map((m) => ({
+          id: m.id,
+          discovered: m.discovered,
+          decoded: m.decoded,
+        }))
+      : undefined;
+
   return {
     version: 1,
     savedAtIso: args.savedAtIso ?? new Date().toISOString(),
@@ -205,6 +215,8 @@ export function createSaveSnapshot(args: CreateSaveArgs): SaveSnapshotV1 {
     ...(fieldSitesDelta ? { fieldSitesDelta } : {}),
     ...(discoveredRumorIds ? { discoveredRumorIds } : {}),
     ...(args.livingstoneMeta ? { livingstoneMeta: { ...args.livingstoneMeta } } : {}),
+    ...(megalithsDelta ? { megalithsDelta } : {}),
+    ...(args.beforeIceMeta ? { beforeIceMeta: { ...args.beforeIceMeta } } : {}),
   };
 }
 
@@ -307,6 +319,16 @@ export function applySaveSnapshot(
     const rumorSet = new Set(snapshot.discoveredRumorIds ?? []);
     for (const n of args.rumorGraph) {
       n.discovered = rumorSet.has(n.id);
+    }
+  }
+
+  // Restore Episode III megalith discoveries and decoded tablets
+  if (args.world.data.megalithSites && args.world.data.megalithSites.length > 0) {
+    const megaMap = new Map((snapshot.megalithsDelta ?? []).map((m) => [m.id, m]));
+    for (const site of args.world.data.megalithSites) {
+      const rec = megaMap.get(site.id);
+      site.discovered = rec ? Boolean(rec.discovered) : false;
+      site.decoded = rec ? Boolean(rec.decoded) : false;
     }
   }
 

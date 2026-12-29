@@ -1,24 +1,31 @@
 import type {
+  BeforeIceStatus,
   ClockState,
   FastTravelRoute,
   InventoryItem,
   InventoryState,
   ItemOfferResult,
   LivingstoneExpeditionStatus,
+  MegalithSite,
+  RumorNode,
   Structure,
 } from '../types.ts';
 
-export type PortTab = 'trade' | 'travel' | 'save';
+export type PortTab = 'trade' | 'travel' | 'dossier' | 'save';
 
 export interface PortModalState {
   hub: Structure | null;
   inventory: InventoryState;
   clock: ClockState;
-  shopCatalog: readonly InventoryItem[];
+  shopCatalog: readonly (InventoryItem & { minCredibility?: number; description?: string })[];
   routes: readonly FastTravelRoute[];
   hasSave: boolean;
   savedAtIso: string | null;
   status: LivingstoneExpeditionStatus | null;
+  isBeforeIce?: boolean;
+  beforeIceStatus?: BeforeIceStatus | null;
+  megalithSites?: readonly MegalithSite[];
+  rumorGraph?: readonly RumorNode[];
 }
 
 export interface PortModalCallbacks {
@@ -28,6 +35,9 @@ export interface PortModalCallbacks {
   onHireBearers(): { ok: boolean; error?: string };
   onRestAtInn?(): { ok: boolean; error?: string; message?: string };
   onSellHandItem(): ItemOfferResult;
+  onSubmitEvidence?(presentFinal: boolean): { ok: boolean; message: string; victory?: boolean };
+  onWaitMonth?(): { ok: boolean; message: string };
+  onSetCourse?(x: number, y: number, label: string): void;
   onBookPassage(route: FastTravelRoute): { ok: boolean; error?: string };
   onSave(): { ok: boolean; savedAtIso?: string; error?: string };
   onRestore(): { ok: boolean; error?: string };
@@ -65,8 +75,11 @@ export class PortModal {
   private readonly bannerEl: HTMLElement;
   private readonly handSellBoxEl: HTMLElement;
   private readonly innBtn: HTMLButtonElement;
+  private readonly tradeWaitBtn: HTMLButtonElement;
   private readonly catalogListEl: HTMLElement;
   private readonly routesListEl: HTMLElement;
+  private readonly dossierHeaderEl: HTMLElement;
+  private readonly dossierListEl: HTMLElement;
   private readonly saveMetaEl: HTMLElement;
   private readonly restoreBtn: HTMLButtonElement;
   private readonly fileInput: HTMLInputElement;
@@ -109,6 +122,7 @@ export class PortModal {
     for (const tabDef of [
       { id: 'trade' as const, label: 'Outfitter & Trader' },
       { id: 'travel' as const, label: 'Ticket Office' },
+      { id: 'dossier' as const, label: 'Star-Atlas' },
       { id: 'save' as const, label: 'Society Log' },
     ]) {
       const btn = createEl('button', 'europe-tab', tabDef.label);
@@ -164,7 +178,16 @@ export class PortModal {
         : { message: res.error || 'Could not rest at the Harbor Inn.', kind: 'error' };
       this.refresh();
     });
-    supplyRow.append(foodBtn, bearerBtn, this.innBtn);
+    this.tradeWaitBtn = createEl('button', 'hud-btn', 'Wait 1 Month (Pass Season)');
+    this.tradeWaitBtn.type = 'button';
+    this.tradeWaitBtn.hidden = true;
+    this.tradeWaitBtn.addEventListener('click', () => {
+      const res = this.callbacks.onWaitMonth?.();
+      if (!res) return;
+      this.banner = { message: res.message, kind: res.ok ? 'success' : 'error' };
+      this.refresh();
+    });
+    supplyRow.append(foodBtn, bearerBtn, this.innBtn, this.tradeWaitBtn);
 
     const catLabel = createEl('div', 'hud-micro-label', 'Expedition Equipment & Trade Goods');
     this.catalogListEl = createEl('div', 'pack-grid');
@@ -180,7 +203,14 @@ export class PortModal {
     travelPanel.appendChild(this.routesListEl);
     this.panels.set('travel', travelPanel);
 
-    // Tab 3: Society Log (Save / Restore / Export / Import)
+    // Tab 3: Star-Atlas Dossier (Episode III only)
+    const dossierPanel = createEl('section', 'europe-tabpanel');
+    this.dossierHeaderEl = createEl('div', 'court-callout is-neutral');
+    this.dossierListEl = createEl('div', 'pack-grid');
+    dossierPanel.append(this.dossierHeaderEl, this.dossierListEl);
+    this.panels.set('dossier', dossierPanel);
+
+    // Tab 4: Society Log (Save / Restore / Export / Import)
     const savePanel = createEl('section', 'europe-tabpanel');
     this.saveMetaEl = createEl('p', 'court-verdict-detail', '');
     const saveActions = createEl('div', 'pub-actions');
@@ -214,7 +244,9 @@ export class PortModal {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `orbis-livingstone-save-${new Date().toISOString().slice(0, 10)}.json`;
+        const stNow = this.callbacks.getState();
+        const slug = stNow.isBeforeIce ? 'orbis-before-ice-save' : 'orbis-livingstone-save';
+        a.download = `${slug}-${new Date().toISOString().slice(0, 10)}.json`;
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -242,7 +274,7 @@ export class PortModal {
     savePanel.append(this.saveMetaEl, saveActions, this.fileInput);
     this.panels.set('save', savePanel);
 
-    body.append(this.bannerEl, tradePanel, travelPanel, savePanel);
+    body.append(this.bannerEl, tradePanel, travelPanel, dossierPanel, savePanel);
 
     const ruleBottom = createEl('div', 'hud-brass-rule');
     const footer = createEl('div', 'modal-footer');
@@ -279,13 +311,45 @@ export class PortModal {
 
   public refresh(): void {
     const state = this.callbacks.getState();
-    const { hub, inventory, clock, shopCatalog, routes, hasSave, savedAtIso, status } = state;
+    const {
+      hub,
+      inventory,
+      clock,
+      shopCatalog,
+      routes,
+      hasSave,
+      savedAtIso,
+      status,
+      isBeforeIce,
+      beforeIceStatus,
+      megalithSites,
+      rumorGraph,
+    } = state;
+
+    const dossierTabBtn = this.tabButtons.get('dossier');
+    if (dossierTabBtn) dossierTabBtn.hidden = !isBeforeIce;
+    if (!isBeforeIce && this.activeTab === 'dossier') {
+      this.activeTab = 'trade';
+      this.syncTabs();
+    }
+    this.tradeWaitBtn.hidden = !isBeforeIce || !this.callbacks.onWaitMonth;
 
     this.innBtn.hidden = !hub;
     this.innBtn.disabled = !hub || inventory.gold < 15;
 
-    this.titleEl.textContent = hub ? hub.label : 'Society Archives';
-    const deadlineNote = status ? ` · Deadline ${status.deadlineYear}` : '';
+    const eyebrow = this.backdrop.querySelector('.modal-eyebrow');
+    if (eyebrow) {
+      eyebrow.textContent = isBeforeIce
+        ? '◆ ANTIQUARIAN WORLD CONGRESS ◆'
+        : '◆ ROYAL GEOGRAPHICAL SOCIETY ◆';
+    }
+
+    this.titleEl.textContent = hub ? hub.label : isBeforeIce ? 'Congress Archives' : 'Society Archives';
+    const deadlineNote = isBeforeIce && beforeIceStatus
+      ? ` · Credibility ${beforeIceStatus.credibility}% (Tier ${beforeIceStatus.grantLevel}) · Deadline ${beforeIceStatus.deadlineYear}`
+      : status
+        ? ` · Deadline ${status.deadlineYear}`
+        : '';
     this.subtitleEl.textContent =
       `Funds: ${inventory.gold.toLocaleString()}g · Food: ${Math.round(inventory.foodWeeks)} wks · Bearers: ${inventory.bearers} · ${clock.year}${deadlineNote}`;
 
@@ -297,10 +361,70 @@ export class PortModal {
       this.bannerEl.hidden = true;
     }
 
-    // Hand item sell / relic turn-in box
+    // Hand item sell / relic turn-in box (or Ep III Congress Evidence & Final Dossier)
     const equipped = inventory.items.find((i) => i.id === inventory.equippedItemId) ?? null;
     const isRelic = Boolean(equipped?.tags.includes('royal_relic'));
-    if (equipped) {
+    if (isBeforeIce && beforeIceStatus && this.callbacks.onSubmitEvidence) {
+      const isLondon = Boolean(hub && hub.id === 'port-london');
+      const specCount = inventory.items.filter((i) => i.tags.includes('specimen')).length;
+      const canPresent =
+        isLondon && (beforeIceStatus.keystoneRecovered || beforeIceStatus.tabletsDecoded >= 5);
+
+      const archiveBtn = createEl(
+        'button',
+        'hud-btn hud-btn--accent',
+        specCount > 0 ? `Archive ${specCount} Specimen(s) & Claim Grant` : 'Check Research Grant',
+      );
+      archiveBtn.type = 'button';
+      archiveBtn.disabled = !hub;
+      archiveBtn.addEventListener('click', () => {
+        const res = this.callbacks.onSubmitEvidence!(false);
+        this.banner = { message: res.message, kind: res.ok ? 'success' : 'error' };
+        this.refresh();
+      });
+
+      const nodes: HTMLElement[] = [
+        createEl(
+          'span',
+          'hud-micro-label',
+          `World Congress · ${beforeIceStatus.tabletsDecoded}/${beforeIceStatus.totalTablets} Star-Tablets`,
+        ),
+        createEl(
+          'span',
+          'court-callout-text',
+          beforeIceStatus.keystoneRecovered
+            ? 'Precessional Keystone recovered! Return to London Quay to present your final dossier.'
+            : beforeIceStatus.triangulated
+              ? `Prime Sanctuary triangulated at (${beforeIceStatus.sanctuaryX}, ${beforeIceStatus.sanctuaryY}).`
+              : `Credibility ${beforeIceStatus.credibility}% · Grant Tier ${beforeIceStatus.grantLevel}. Archive specimens to boost grants and unlock Tier-2 gear.`,
+        ),
+        archiveBtn,
+      ];
+
+      if (canPresent) {
+        const presentBtn = createEl(
+          'button',
+          'hud-btn hud-btn--accent',
+          '♛ Present Dossier to World Congress',
+        );
+        presentBtn.type = 'button';
+        presentBtn.addEventListener('click', () => {
+          const res = this.callbacks.onSubmitEvidence!(true);
+          this.banner = { message: res.message, kind: res.ok ? 'success' : 'error' };
+          if (res.victory) {
+            this.close();
+          } else {
+            this.refresh();
+          }
+        });
+        nodes.push(presentBtn);
+      }
+
+      this.handSellBoxEl.className = canPresent
+        ? 'court-callout is-peaceful'
+        : 'court-callout is-neutral';
+      this.handSellBoxEl.replaceChildren(...nodes);
+    } else if (equipped) {
       const sellBtn = createEl(
         'button',
         'hud-btn hud-btn--accent',
@@ -347,6 +471,10 @@ export class PortModal {
     // Shop catalog
     const catFrag = document.createDocumentFragment();
     for (const item of shopCatalog) {
+      const reqCred = item.minCredibility ?? 0;
+      const lockedByCred = Boolean(
+        isBeforeIce && beforeIceStatus && beforeIceStatus.credibility < reqCred,
+      );
       const row = createEl('div', 'pack-item-row');
       const info = createEl('div', 'pack-item-info');
       info.append(
@@ -354,12 +482,18 @@ export class PortModal {
         createEl(
           'span',
           'pack-item-meta hud-mono',
-          `${item.value}g · wt ${item.weight} · ${item.tags.join(', ')}`,
+          lockedByCred
+            ? `Requires Credibility ${reqCred}% · ${item.value}g · ${item.tags.join(', ')}`
+            : `${item.value}g · wt ${item.weight} · ${item.description ?? item.tags.join(', ')}`,
         ),
       );
-      const buyBtn = createEl('button', 'hud-btn hud-btn--accent', `Buy (${item.value}g)`);
+      const buyBtn = createEl(
+        'button',
+        'hud-btn hud-btn--accent',
+        lockedByCred ? `Locked (${reqCred}%)` : `Buy (${item.value}g)`,
+      );
       buyBtn.type = 'button';
-      buyBtn.disabled = !hub || inventory.gold < item.value;
+      buyBtn.disabled = !hub || lockedByCred || inventory.gold < item.value;
       buyBtn.addEventListener('click', () => {
         const res = this.callbacks.onBuyCatalogItem(item);
         this.banner = res.ok
@@ -417,10 +551,103 @@ export class PortModal {
     }
     this.routesListEl.replaceChildren(routeFrag);
 
+    // Star-Atlas Dossier (Episode III)
+    if (isBeforeIce && beforeIceStatus) {
+      const monthNames = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+      const curMonthName = monthNames[clock.month] ?? 'JAN';
+      const seasonTag =
+        clock.month === 2
+          ? 'Spring Equinox'
+          : clock.month === 5
+            ? 'Summer Solstice'
+            : clock.month === 8
+              ? 'Autumn Equinox'
+              : clock.month === 11
+                ? 'Winter Solstice'
+                : 'Regular Season';
+      const waitBtn = createEl('button', 'hud-btn hud-btn--accent', 'Wait 1 Month (Pass Season)');
+      waitBtn.type = 'button';
+      waitBtn.addEventListener('click', () => {
+        const res = this.callbacks.onWaitMonth?.();
+        if (!res) return;
+        this.banner = { message: res.message, kind: res.ok ? 'success' : 'error' };
+        this.refresh();
+      });
+      this.dossierHeaderEl.className = beforeIceStatus.triangulated
+        ? 'court-callout is-peaceful'
+        : 'court-callout is-neutral';
+      this.dossierHeaderEl.replaceChildren(
+        createEl('span', 'hud-micro-label', `${curMonthName} ${clock.year} · ${seasonTag}`),
+        createEl(
+          'span',
+          'court-callout-text',
+          beforeIceStatus.triangulated
+            ? `Prime Sanctuary triangulated! Recover the Precessional Keystone and return to London Quay (${beforeIceStatus.tabletsDecoded}/${beforeIceStatus.totalTablets} tablets).`
+            : `Survey 5 of 7 Megalithic Regions to triangulate The First Dawn Sanctuary (${beforeIceStatus.tabletsDecoded}/${beforeIceStatus.totalTablets} decoded).`,
+        ),
+        waitBtn,
+      );
+
+      const dossierFrag = document.createDocumentFragment();
+      for (const site of megalithSites ?? []) {
+        const rumored = Boolean(
+          rumorGraph?.some(
+            (n) =>
+              n.discovered &&
+              n.targetX === site.x &&
+              n.targetY === site.y,
+          ),
+        );
+        const visibleCoords =
+          site.decoded ||
+          site.discovered ||
+          rumored ||
+          (site.isPrimeSanctuary && beforeIceStatus.triangulated);
+        const statusText = site.decoded
+          ? 'DECODED ✓'
+          : site.discovered
+            ? 'LOCATED'
+            : rumored || (site.isPrimeSanctuary && beforeIceStatus.triangulated)
+              ? 'RUMORED'
+              : 'UNCHARTED';
+        const winText =
+          site.celestialWindow === 'equinox'
+            ? 'Equinox (MAR/SEP)'
+            : site.celestialWindow === 'solstice'
+              ? 'Solstice (JUN/DEC)'
+              : 'Any Season';
+        const row = createEl('div', 'pack-item-row');
+        const info = createEl('div', 'pack-item-info');
+        info.append(
+          createEl('span', 'pack-item-name', `${site.name} · [${statusText}]`),
+          createEl(
+            'span',
+            'pack-item-meta hud-mono',
+            `${visibleCoords ? `(${site.x}, ${site.y})` : '(?, ?)'} · ${site.region} · Gear: ${site.requiredGearTags.join(', ')} · ${winText}`,
+          ),
+        );
+        if (visibleCoords && !site.decoded && this.callbacks.onSetCourse) {
+          const courseBtn = createEl('button', 'hud-btn', 'Set Course');
+          courseBtn.type = 'button';
+          courseBtn.addEventListener('click', () => {
+            this.callbacks.onSetCourse?.(site.x, site.y, site.name);
+            this.dismiss();
+          });
+          row.append(info, courseBtn);
+        } else {
+          row.append(info);
+        }
+        dossierFrag.appendChild(row);
+      }
+      this.dossierListEl.replaceChildren(dossierFrag);
+    }
+
     // Society Log
     this.saveMetaEl.textContent = hasSave
       ? `Last archived save: ${savedAtIso ? new Date(savedAtIso).toLocaleString() : 'Available'}`
-      : 'No Episode II save recorded yet.';
+      : isBeforeIce
+        ? 'No Episode III save recorded yet.'
+        : 'No Episode II save recorded yet.';
     this.restoreBtn.disabled = !hasSave;
   }
 

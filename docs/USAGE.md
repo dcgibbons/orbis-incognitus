@@ -8,10 +8,11 @@ Tracking the AI development "cost" (API turns and token usage) for each episode 
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | **Episode I: *Columbus*** *(engine + game)* | 518 | 6,065,658 | 80,733,273 | 930,651 | 6,996,309 | 87,729,582 |
 | **Episode II: *Livingstone*** *(+ music & polish)* | 128 | 1,969,838 | 26,581,807 | 301,373 | 2,271,211 | 28,853,018 |
-| **Cumulative Total (Ep I + II)** | **646** | **8,035,496** | **107,315,080** | **1,232,024** | **9,267,520** | **116,582,600** |
+| **Episode III: *Before the Ice*** *(global wrapX + lens)* | 81 | 1,175,043 | 19,674,963 | 127,163 | 1,302,206 | 20,977,169 |
+| **Trilogy Total (Ep I + II + III)** | **727** | **9,210,539** | **126,990,043** | **1,359,187** | **10,569,726** | **137,559,769** |
 
-- **Overall cumulative cache hit rate:** **93.0%** (`107,315,080` of `115,350,576` prompt tokens served from cache).
-- Episode II used **~32%** of Episode I's non-cached tokens thanks to the shared engine, 3D diorama renderer, and UI framework.
+- **Overall trilogy cache hit rate:** **93.2%** (`126,990,043` of `136,200,582` prompt tokens served from cache).
+- Episode II used **~32%** and Episode III used **~19%** of Episode I's non-cached tokens thanks to the shared engine, 3D diorama renderer, and UI framework.
 
 ---
 
@@ -127,6 +128,38 @@ Full solo Victorian interior exploration build (MVP + Option A), generative proc
 
 ---
 
-## Episode III: Before the Ice (`c. 12,000 BCE`)
+## Episode III: Before the Ice (`1920–1939`) — 2026-12-29
 
-*TBD — not yet started.*
+Complete solo-coordinator build of the Interwar global archaeological & oceanographic finale (`320×240` `wrapX: true` globe, `−120 m` Glacial Bathymetry Lens, 8 megalithic sites, Star-Tablet triangulation, World Congress victory, London Quay 3D waterfront, Star-Atlas Dossier, and completion pass).
+
+### Grand Total Summary
+
+| Metric | Coordinator *(delta)* | Swarm Workers | **Grand Total** |
+| :--- | ---: | ---: | ---: |
+| **Conversations** | 1 | 0 | **1** |
+| **API Turns** | 81 | 0 | **81** |
+| **Fresh Input Tokens** | 1,175,043 | 0 | **1,175,043** |
+| **Cache Read Tokens** | 19,674,963 | 0 | **19,674,963** |
+| **Output Tokens** | 127,163 | 0 | **127,163** |
+| **Non-Cached Total** *(fresh + output)* | 1,302,206 | 0 | **1,302,206** |
+| **Gross Total** *(incl. cache reads)* | 20,977,169 | 0 | **20,977,169** |
+
+- **Overall prompt cache hit rate:** **94.4%** (`19,674,963` of `20,850,006` prompt tokens served from cache).
+
+### Breakdown by Model
+
+| Model / Role | Turns | Fresh Input | Cache Read | Output | Non-Cached | Gross Total |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Gemini Neon High** *(planning & design)* | 18 | 364,588 | 3,751,667 | 33,232 | 397,820 | 4,149,487 |
+| **Gemini Helium High** *(execution)* | 63 | 810,455 | 15,923,296 | 93,931 | 904,386 | 16,827,682 |
+| **Total** | **81** | **1,175,043** | **19,674,963** | **127,163** | **1,302,206** | **20,977,169** |
+
+### What Episode III Delivered
+
+- **1920–1939 Global World (`320×240`, `wrapX: true`)** — clean-room continents with navigable **Panama & Suez canals**, **Doggerland / Bimini / Sundaland / Mid-Atlantic** submerged Ice Age shelves, 6 Port Hubs, 8 Megalithic Regions, 12 Field Specimen sites, and procedural globe mode
+- **Core Archaeological Loop** — credibility-gated 1920s gear, **Equinox (`MAR/SEP`) / Solstice (`JUN/DEC`)** alignment windows, `5/7` Star-Tablet triangulation unlocking *The First Dawn Sanctuary*, **World Congress** grant/victory ranks, **14-clue myth rumor graph**, **Star-Atlas Dossier** tab, and **Wait 1 Month** season control
+- **3D Visuals & Audio** — smooth plateau **`−120 m` Glacial Bathymetry Lens (`G`)**, T-pillar megalith markers & golden triangulation arcs, `wrapX` camera antimeridian snap, distinct **1920s London Quay** waterfront, **`'ancient'` procedural music mode**, sonar ping & solstice chord cues
+- **Bug Fixes & Persistence** — fast-travel vessel relocation, megalith auto-discovery on approach, `SaveSnapshotV1` persistence (`megalithsDelta`, `beforeIceMeta`)
+- **96 passing unit tests** across 7 Vitest suites
+
+*Note: Counts reflect transcript totals captured immediately before writing this update to `docs/USAGE.md` (exact coordinator delta after the 296 Ep I + 85 Ep II turns).*

@@ -55,6 +55,9 @@ const RANDOM_SEEDS = [
   'HY-BRASIL-1496',
   'THULE-1509',
   'MU-OCEAN-1531',
+  'SUNDALAND-1920',
+  'DOGGERLAND-1924',
+  'MU-SHELF-1928',
 ] as const;
 
 const QUICK_REF_CONTROLS: ReadonlyArray<{ key: string; desc: string }> = [
@@ -63,11 +66,14 @@ const QUICK_REF_CONTROLS: ReadonlyArray<{ key: string; desc: string }> = [
   { key: 'Space', desc: 'Pause · Strike in village combat' },
   { key: 'M', desc: 'Zoom World Map / Diorama' },
   { key: 'F', desc: 'Toggle Fog of War' },
+  { key: 'G', desc: '−120 m Glacial Bathymetry Lens (Ep III)' },
+  { key: 'X', desc: 'Excavate nearby Megalith (Ep III)' },
   { key: 'E', desc: 'Enter nearby village' },
   { key: 'T', desc: 'Transfer cargo / cache' },
-  { key: 'B', desc: 'Board anchored ship' },
+  { key: 'B', desc: 'Board anchored ship / Bearings' },
+  { key: 'I', desc: 'Open Pack (Ep II & III)' },
   { key: 'R', desc: 'Ask bearers for rumor' },
-  { key: 'P', desc: 'Seville Hub / Pub' },
+  { key: 'P', desc: 'Seville Hub / Port / Congress' },
 ];
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
@@ -273,7 +279,11 @@ export class TitleScreen {
         btn.addEventListener('click', () => {
           this.episodeId = ep.id;
           this.seedInput.value =
-            ep.id === 'livingstone' ? 'INTERIOR-1890' : 'NEW-WORLD-1492';
+            ep.id === 'livingstone'
+              ? 'INTERIOR-1890'
+              : ep.id === 'before-the-ice'
+                ? 'ANCIENT-1920'
+                : 'NEW-WORLD-1492';
           this.bannerState = null;
           this.syncControls();
         });
@@ -483,6 +493,9 @@ export class TitleScreen {
     if (this.episodeId === 'livingstone') {
       this.worldHistTitleEl.textContent = 'Great Interior (1890)';
       this.worldHistDescEl.textContent = 'Single continent · 5 Ports & river depots';
+    } else if (this.episodeId === 'before-the-ice') {
+      this.worldHistTitleEl.textContent = '1920 World';
+      this.worldHistDescEl.textContent = '320×240 wrap-around globe · 6 Ports & 8 megaliths';
     } else {
       this.worldHistTitleEl.textContent = 'Western Sea (1492)';
       this.worldHistDescEl.textContent = 'Curated 256×400 Atlantic & New World chart';

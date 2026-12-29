@@ -1,5 +1,15 @@
-import { CultureId, type CultureDef, type GameDefinition } from '../../engine/types.ts';
+import {
+  CultureId,
+  type CultureDef,
+  type GameDefinition,
+  type InventoryItem,
+} from '../../engine/types.ts';
 import { STANDARD_TERRAINS } from '../columbus/definition.ts';
+
+export type BeforeIceCatalogItem = InventoryItem & {
+  minCredibility: number;
+  description: string;
+};
 
 const BEFORE_THE_ICE_CULTURES: Record<number, CultureDef> = {
   [CultureId.HUNTING_POOR]: {
@@ -10,6 +20,15 @@ const BEFORE_THE_ICE_CULTURES: Record<number, CultureDef> = {
     popMultiplier: 1,
     colorHex: 0x9c8266,
     propStyle: 'hut',
+  },
+  [CultureId.HUNTING_RICH]: {
+    id: CultureId.HUNTING_RICH,
+    name: 'Coastal Archive',
+    shortLabel: 'Archive',
+    scale: 5,
+    popMultiplier: 1,
+    colorHex: 0x8f927a,
+    propStyle: 'lodge',
   },
   [CultureId.FARMING]: {
     id: CultureId.FARMING,
@@ -28,6 +47,24 @@ const BEFORE_THE_ICE_CULTURES: Record<number, CultureDef> = {
     popMultiplier: 2,
     colorHex: 0x7e8a96,
     propStyle: 'pueblo',
+  },
+  [CultureId.AZTEC]: {
+    id: CultureId.AZTEC,
+    name: 'Highland Temple',
+    shortLabel: 'Temple',
+    scale: 20,
+    popMultiplier: 2,
+    colorHex: 0x8b6e56,
+    propStyle: 'pyramid',
+  },
+  [CultureId.INCA]: {
+    id: CultureId.INCA,
+    name: 'Stonework Citadel',
+    shortLabel: 'Citadel',
+    scale: 25,
+    popMultiplier: 3,
+    colorHex: 0x5c7d8a,
+    propStyle: 'citadel',
   },
   [CultureId.INCA_CAPITAL]: {
     id: CultureId.INCA_CAPITAL,
@@ -49,22 +86,208 @@ const BEFORE_THE_ICE_CULTURES: Record<number, CultureDef> = {
   },
 };
 
+export const BEFORE_ICE_STARTING_ITEMS: readonly InventoryItem[] = [
+  {
+    id: 'bi-compass',
+    name: 'Field Compass',
+    kind: 'gear',
+    weight: 1,
+    value: 20,
+    tags: ['compass', 'survey_base'],
+  },
+  {
+    id: 'bi-notebook',
+    name: 'Expedition Notebook',
+    kind: 'clue_item',
+    weight: 1,
+    value: 15,
+    tags: ['notebook'],
+  },
+  {
+    id: 'bi-sextant',
+    name: 'Brass Sextant',
+    kind: 'gear',
+    weight: 2,
+    value: 45,
+    tags: ['sextant'],
+  },
+  {
+    id: 'bi-medicine',
+    name: 'Medicine Kit',
+    kind: 'gear',
+    weight: 2,
+    value: 35,
+    tags: ['medicine'],
+  },
+  {
+    id: 'bi-rope-lantern',
+    name: 'Rope & Lanterns',
+    kind: 'gear',
+    weight: 3,
+    value: 25,
+    tags: ['lantern', 'climbing'],
+  },
+];
+
+export const BEFORE_ICE_SHOP_CATALOG: readonly BeforeIceCatalogItem[] = [
+  {
+    id: 'shop-bi-excavation',
+    name: 'Excavation Tools',
+    kind: 'gear',
+    weight: 4,
+    value: 60,
+    tags: ['excavation'],
+    minCredibility: 0,
+    description: 'Trowels, brushes, and shoring timbers for subterranean vaults.',
+  },
+  {
+    id: 'shop-bi-gifts',
+    name: 'Scholarly Gifts',
+    kind: 'gift',
+    weight: 2,
+    value: 25,
+    tags: ['gift', 'scholar'],
+    minCredibility: 0,
+    description: 'Books, prints, and brass tokens welcomed by regional elders.',
+  },
+  {
+    id: 'shop-bi-medicine',
+    name: 'Field Medicine Crate',
+    kind: 'gear',
+    weight: 2,
+    value: 45,
+    tags: ['medicine'],
+    minCredibility: 0,
+    description: 'Quinine and antiseptic stores to curb fever in distant basins.',
+  },
+  {
+    id: 'shop-bi-survey',
+    name: 'Jungle Survey Kit',
+    kind: 'gear',
+    weight: 3,
+    value: 55,
+    tags: ['survey'],
+    minCredibility: 0,
+    description: 'Plane tables, chains, and barometers for mapping earthworks.',
+  },
+  {
+    id: 'shop-bi-bathymetry',
+    name: 'Echo-Sounder Bathymetry Charts',
+    kind: 'gear',
+    weight: 2,
+    value: 90,
+    tags: ['bathymetry'],
+    minCredibility: 0,
+    description: 'Unlocks the −120 m Glacial Bathymetry Lens (G) to reveal drowned shelves.',
+  },
+  {
+    id: 'shop-bi-theodolite',
+    name: 'Star Theodolite',
+    kind: 'gear',
+    weight: 3,
+    value: 110,
+    tags: ['theodolite'],
+    minCredibility: 10,
+    description: 'Precision optical transit for solstice and equinox stone alignments.',
+  },
+  {
+    id: 'shop-bi-deep-rig',
+    name: 'Deep Excavation Rig',
+    kind: 'gear',
+    weight: 5,
+    value: 120,
+    tags: ['deep_rig'],
+    minCredibility: 15,
+    description: 'Portable winch and derrick for uncovering buried monolith hills.',
+  },
+  {
+    id: 'shop-bi-diving-bell',
+    name: 'Steel Diving Bell',
+    kind: 'gear',
+    weight: 6,
+    value: 140,
+    tags: ['diving_bell'],
+    minCredibility: 20,
+    description: 'Surface-supplied diving chamber for submerged Ice Age sanctuaries.',
+  },
+];
+
+export const KEYSTONE_RELIC: InventoryItem = {
+  id: 'prime-keystone-first-dawn',
+  name: 'Precessional Keystone of First Dawn',
+  kind: 'relic',
+  weight: 5,
+  value: 1500,
+  tags: ['prime_keystone', 'relic'],
+};
+
+export const BEFORE_ICE_FIELD_RELIC_POOL: readonly InventoryItem[] = [
+  {
+    id: 'bi-spec-pillar-rubbing',
+    name: 'Carved T-Pillar Rubbing',
+    kind: 'relic',
+    weight: 1,
+    value: 95,
+    tags: ['specimen', 'relic'],
+  },
+  {
+    id: 'bi-spec-obsidian-core',
+    name: 'Obsidian Star-Disk Fragment',
+    kind: 'relic',
+    weight: 2,
+    value: 115,
+    tags: ['specimen', 'relic'],
+  },
+  {
+    id: 'bi-spec-coral-masonry',
+    name: 'Submerged Ashlar Sample',
+    kind: 'relic',
+    weight: 3,
+    value: 125,
+    tags: ['specimen', 'relic'],
+  },
+  {
+    id: 'bi-spec-solstice-lens',
+    name: 'Ground Quartz Alignment Lens',
+    kind: 'relic',
+    weight: 1,
+    value: 140,
+    tags: ['specimen', 'relic'],
+  },
+  {
+    id: 'bi-spec-flood-cylinder',
+    name: 'Flood-Myth Clay Cylinder',
+    kind: 'relic',
+    weight: 2,
+    value: 150,
+    tags: ['specimen', 'relic'],
+  },
+  {
+    id: 'bi-spec-earthwork-chart',
+    name: 'Surveyed Geoglyph Folio',
+    kind: 'relic',
+    weight: 1,
+    value: 160,
+    tags: ['specimen', 'relic'],
+  },
+];
+
 export const BEFORE_THE_ICE_DEF: GameDefinition = {
   id: 'before-the-ice',
   title: 'Orbis Incognitus',
-  subtitle: 'Episode III: Before the Ice',
-  startYear: 1,
-  endYear: 50,
-  homePortLatDeg: 32,
-  homePortCoords: { x: 200, y: 120 },
+  subtitle: 'Episode III: Before the Ice (1920–1939)',
+  startYear: 1920,
+  endYear: 1939,
+  homePortLatDeg: 51,
+  homePortCoords: { x: 158, y: 54 },
   startingInventory: {
-    men: 24,
-    bearers: 4,
+    men: 12,
+    bearers: 0,
     foodWeeks: 40,
-    goods: 120,
-    gold: 0,
-    ships: 2,
-    items: [],
+    goods: 80,
+    gold: 180,
+    ships: 1,
+    items: BEFORE_ICE_STARTING_ITEMS.map((i) => ({ ...i, tags: [...i.tags] })),
     equippedItemId: null,
   },
   actionPolicy: {
@@ -78,5 +301,5 @@ export const BEFORE_THE_ICE_DEF: GameDefinition = {
   defaultWidth: 320,
   defaultHeight: 240,
   wrapX: true,
-  tileScaleMiles: 10,
+  tileScaleMiles: 75,
 };

@@ -386,7 +386,7 @@ describe('Orbis Incognitus episodes & Columbus world loader', () => {
     expect(EPISODES.map((e) => e.id)).toEqual(['columbus', 'livingstone', 'before-the-ice']);
     expect(EPISODES[0].status).toBe('playable');
     expect(EPISODES[1].status).toBe('playable');
-    expect(EPISODES[2].status).toBe('coming_soon');
+    expect(EPISODES[2].status).toBe('playable');
     for (const ep of EPISODES) {
       expect(ep.definition.title).toBe('Orbis Incognitus');
     }

@@ -1944,6 +1944,10 @@ export class InteriorDioramaRenderer {
       this.rebuildZanzibarWaterfront(state);
       return;
     }
+    if (state.theme === 'london') {
+      this.rebuildLondonWaterfront(state);
+      return;
+    }
     const hw = state.halfWidth;
     const hd = state.halfDepth;
     const res = this.waterfrontEnvRes;
@@ -2070,6 +2074,202 @@ export class InteriorDioramaRenderer {
     // 5. Build the 5 charming stylized waterfront buildings
     for (const b of state.buildings) {
       this.buildWaterfrontBuilding(b, hd);
+    }
+  }
+
+  // =========================================================================
+  // 1920s LONDON QUAY & GLOBAL RESEARCH PORT
+  // =========================================================================
+
+  private rebuildLondonWaterfront(state: WaterfrontState): void {
+    const hw = state.halfWidth;
+    const hd = state.halfDepth;
+    const res = this.waterfrontEnvRes;
+    const harborDepth = 8.8;
+    const totalDepth = hd * 2 + harborDepth;
+    const centerZ = harborDepth * 0.5;
+
+    // 1. Slate-granite plinth & brushed-brass rim rail
+    const plinthPad = 2.6;
+    const plinthH = 1.6;
+    const plinth = new THREE.Mesh(
+      res.geo(new THREE.BoxGeometry(hw * 2 + plinthPad * 2, plinthH, totalDepth + plinthPad * 2)),
+      res.mat(new THREE.MeshStandardMaterial({ color: 0x34383e, roughness: 0.74, metalness: 0.16 })),
+    );
+    plinth.position.set(0, -plinthH * 0.5 - 0.55, centerZ);
+    plinth.receiveShadow = true;
+    this.waterfrontEnvGroup.add(plinth);
+
+    const brassMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0xc29e56, roughness: 0.32, metalness: 0.82 }),
+    );
+    const railT = 0.45;
+    const railH = 0.24;
+    for (const [rx, rz, rw, rd] of [
+      [0, -hd - 1.1, hw * 2 + 2.6, railT],
+      [0, hd + harborDepth + 1.1, hw * 2 + 2.6, railT],
+      [-hw - 1.1, centerZ, railT, totalDepth + 1.8],
+      [hw + 1.1, centerZ, railT, totalDepth + 1.8],
+    ] as Array<[number, number, number, number]>) {
+      const rail = new THREE.Mesh(res.geo(new THREE.BoxGeometry(rw, railH, rd)), brassMat);
+      rail.position.set(rx, -0.4, rz);
+      this.waterfrontEnvGroup.add(rail);
+    }
+
+    // 2. Cool North Atlantic harbor water plane
+    const waterTex = res.tex(createTropicalWaterTexture());
+    waterTex.repeat.set(3.2, 1.4);
+    this.waterfrontWaterTex = waterTex;
+    const waterGeo = res.geo(new THREE.PlaneGeometry(hw * 2 + 1.8, harborDepth + 2.0));
+    waterGeo.rotateX(-Math.PI / 2);
+    const waterMesh = new THREE.Mesh(
+      waterGeo,
+      res.mat(
+        new THREE.MeshStandardMaterial({
+          map: waterTex,
+          color: 0x5c7f90,
+          roughness: 0.36,
+          metalness: 0.24,
+        }),
+      ),
+    );
+    waterMesh.position.set(0, -0.42, hd + harborDepth * 0.5);
+    waterMesh.receiveShadow = true;
+    this.waterfrontEnvGroup.add(waterMesh);
+
+    // 3. Dark slate-cobble quay slab & granite curb
+    const quayMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0x62676f, roughness: 0.88, flatShading: true }),
+    );
+    const quayTopMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0x7b8088, roughness: 0.84, flatShading: true }),
+    );
+    const quaySlab = new THREE.Mesh(
+      res.geo(new THREE.BoxGeometry(hw * 2 + 1.6, 0.72, hd * 2 + 1.4)),
+      [quayMat, quayMat, quayTopMat, quayMat, quayMat, quayMat],
+    );
+    quaySlab.position.set(0, -0.36, 0);
+    quaySlab.receiveShadow = true;
+    this.waterfrontEnvGroup.add(quaySlab);
+
+    const ironMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0x262b30, roughness: 0.45, metalness: 0.7 }),
+    );
+    const lampGlowMat = res.mat(
+      new THREE.MeshStandardMaterial({
+        color: 0xffe29a,
+        emissive: 0xffb340,
+        emissiveIntensity: 0.9,
+      }),
+    );
+
+    // Quay iron bollards & glowing brass dock lanterns along harbor wall
+    for (let bx = -hw + 2.2; bx <= hw - 2.2; bx += 4.6) {
+      const bollard = new THREE.Mesh(res.geo(new THREE.CylinderGeometry(0.18, 0.24, 0.48, 8)), ironMat);
+      bollard.position.set(bx, 0.24, hd + 0.15);
+      bollard.castShadow = true;
+      this.waterfrontEnvGroup.add(bollard);
+    }
+    for (const lx of [-hw + 3.2, -2.2, 4.4, hw - 3.2]) {
+      const post = new THREE.Mesh(res.geo(new THREE.CylinderGeometry(0.06, 0.09, 2.2, 7)), ironMat);
+      post.position.set(lx, 1.1, hd - 0.55);
+      const bulb = new THREE.Mesh(res.geo(new THREE.SphereGeometry(0.16, 8, 6)), lampGlowMat);
+      bulb.position.set(lx, 2.26, hd - 0.55);
+      const cap = new THREE.Mesh(res.geo(new THREE.ConeGeometry(0.24, 0.18, 6)), brassMat);
+      cap.position.set(lx, 2.44, hd - 0.55);
+      this.waterfrontEnvGroup.add(post, bulb, cap);
+    }
+
+    // 4. Steamer & Seaplane timber-and-iron pier + research steamship
+    const shipB = state.buildings.find((b) => b.id === 'ship');
+    const pierX = shipB ? shipB.x : -5.4;
+    const timberMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0x564638, roughness: 0.88, flatShading: true }),
+    );
+    const pierDeck = new THREE.Mesh(res.geo(new THREE.BoxGeometry(2.6, 0.22, 7.2)), timberMat);
+    pierDeck.position.set(pierX, -0.02, hd + 3.6);
+    pierDeck.receiveShadow = true;
+    this.waterfrontEnvGroup.add(pierDeck);
+    for (const px of [-1.0, 1.0]) {
+      for (const pz of [1.4, 3.8, 6.2]) {
+        const pile = new THREE.Mesh(res.geo(new THREE.CylinderGeometry(0.11, 0.13, 1.1, 6)), ironMat);
+        pile.position.set(pierX + px, -0.46, hd + pz);
+        this.waterfrontEnvGroup.add(pile);
+      }
+    }
+
+    const steamboat = buildHarborSteamboat(res);
+    steamboat.group.position.set(Math.min(hw - 3.6, pierX + 4.8), -0.34, hd + 4.65);
+    steamboat.group.rotation.y = 0.14;
+    this.waterfrontEnvGroup.add(steamboat.group);
+    this.waterfrontSteamboat = steamboat;
+
+    // 5. Five 1920s brick & Portland-limestone harbor buildings
+    const brickMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0x8d493c, roughness: 0.86, flatShading: true }),
+    );
+    const stoneMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0xd9d2c2, roughness: 0.8, flatShading: true }),
+    );
+    const slateRoofMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0x3b4652, roughness: 0.72, metalness: 0.18, flatShading: true }),
+    );
+    const winMat = res.mat(
+      new THREE.MeshStandardMaterial({ color: 0xffd98a, emissive: 0xc98a2e, emissiveIntensity: 0.45 }),
+    );
+
+    for (const b of state.buildings) {
+      const g = new THREE.Group();
+      g.position.set(b.x, 0, b.z);
+      if (b.id === 'ship') {
+        const shed = new THREE.Mesh(res.geo(new THREE.BoxGeometry(2.6, 1.35, 1.7)), timberMat);
+        shed.position.set(0, 0.68, 0);
+        shed.castShadow = true;
+        const roof = new THREE.Mesh(res.geo(new THREE.BoxGeometry(2.9, 0.2, 2.0)), slateRoofMat);
+        roof.position.set(0, 1.44, 0);
+        const lantern = new THREE.Mesh(res.geo(new THREE.SphereGeometry(0.14, 7, 6)), lampGlowMat);
+        lantern.position.set(0, 1.72, 0.72);
+        g.add(shed, roof, lantern);
+      } else if (b.id === 'palace') {
+        // Grand Portland-limestone Antiquarian Congress Hall with portico columns
+        const body = new THREE.Mesh(res.geo(new THREE.BoxGeometry(4.4, 2.4, 2.8)), stoneMat);
+        body.position.set(0, 1.2, 0);
+        body.castShadow = true;
+        const pediment = new THREE.Mesh(res.geo(new THREE.ConeGeometry(2.6, 0.9, 4)), slateRoofMat);
+        pediment.rotation.y = Math.PI / 4;
+        pediment.position.set(0, 2.82, 0);
+        const dome = new THREE.Mesh(res.geo(new THREE.SphereGeometry(0.95, 10, 8, 0, Math.PI * 2, 0, Math.PI / 2)), brassMat);
+        dome.position.set(0, 2.85, 0);
+        g.add(body, pediment, dome);
+        for (const cx of [-1.4, -0.5, 0.5, 1.4]) {
+          const col = new THREE.Mesh(res.geo(new THREE.CylinderGeometry(0.12, 0.14, 1.9, 8)), stoneMat);
+          col.position.set(cx, 0.95, 1.52);
+          g.add(col);
+        }
+        for (const wx of [-1.6, 1.6]) {
+          const win = new THREE.Mesh(res.geo(new THREE.BoxGeometry(0.48, 0.72, 0.08)), winMat);
+          win.position.set(wx, 1.45, 1.42);
+          g.add(win);
+        }
+      } else {
+        const w = b.id === 'outfit' ? 3.2 : 2.8;
+        const h = b.id === 'home' ? 2.1 : 1.85;
+        const mat = b.id === 'outfit' ? stoneMat : brickMat;
+        const body = new THREE.Mesh(res.geo(new THREE.BoxGeometry(w, h, 2.2)), mat);
+        body.position.set(0, h * 0.5, 0);
+        body.castShadow = true;
+        const roof = new THREE.Mesh(res.geo(new THREE.ConeGeometry(w * 0.66, 0.85, 4)), slateRoofMat);
+        roof.rotation.y = Math.PI / 4;
+        roof.position.set(0, h + 0.42, 0);
+        const door = new THREE.Mesh(res.geo(new THREE.BoxGeometry(0.62, 0.95, 0.08)), ironMat);
+        door.position.set(0, 0.48, 1.12);
+        const winL = new THREE.Mesh(res.geo(new THREE.BoxGeometry(0.46, 0.48, 0.08)), winMat);
+        winL.position.set(-0.82, h * 0.64, 1.12);
+        const winR = new THREE.Mesh(res.geo(new THREE.BoxGeometry(0.46, 0.48, 0.08)), winMat);
+        winR.position.set(0.82, h * 0.64, 1.12);
+        g.add(body, roof, door, winL, winR);
+      }
+      this.waterfrontEnvGroup.add(g);
     }
   }
 

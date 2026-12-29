@@ -3383,6 +3383,13 @@ body {
   gap: 8px;
 }
 
+.hud-btn-action.is-active {
+  background: linear-gradient(180deg, #4dbbb6 0%, #2b8380 100%);
+  color: #f4fbfa;
+  border-color: #8ee5e0;
+  box-shadow: 0 0 0 1px rgba(110, 224, 216, 0.45), 0 0 12px rgba(78, 217, 204, 0.35);
+}
+
 @media (max-width: 640px) {
   .end-modal-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));

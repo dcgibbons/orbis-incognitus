@@ -575,11 +575,21 @@ export function createColonialPortBuildings(): WaterfrontBuilding[] {
   ];
 }
 
+export function createLondonPortBuildings(): WaterfrontBuilding[] {
+  return [
+    { id: 'outfit', label: 'Expedition Outfitter', x: -10.5, z: -4.4, radius: 2.0, colorHex: 0x2c5666 },
+    { id: 'palace', label: 'Antiquarian Congress', x: 0, z: -4.8, radius: 2.4, colorHex: 0xb99d66 },
+    { id: 'home', label: 'Harbor Hotel', x: 10.5, z: -4.4, radius: 2.0, colorHex: 0x7c5a44 },
+    { id: 'ship', label: 'Steamer & Seaplane Pier', x: -5.4, z: 4.6, radius: 2.0, colorHex: 0x454f57 },
+    { id: 'pub', label: 'Charter Office', x: 6.2, z: 3.8, radius: 1.9, colorHex: 0x3b5e4c },
+  ];
+}
+
 export class EuropeWaterfrontController {
   readonly state: WaterfrontState;
   private lastEnteredBuilding: WaterfrontBuildingId | null = null;
 
-  constructor(theme: 'seville' | 'zanzibar' = 'seville', portName?: string) {
+  constructor(theme: 'seville' | 'zanzibar' | 'london' = 'seville', portName?: string) {
     this.state = {
       halfWidth: WATERFRONT_HALF_WIDTH,
       halfDepth: WATERFRONT_HALF_DEPTH,
@@ -588,11 +598,22 @@ export class EuropeWaterfrontController {
       playerHeadingRad: -Math.PI / 2,
       playerTargetX: null,
       playerTargetZ: null,
-      buildings: theme === 'zanzibar' ? createColonialPortBuildings() : createEuropeBuildings(),
+      buildings:
+        theme === 'zanzibar'
+          ? createColonialPortBuildings()
+          : theme === 'london'
+            ? createLondonPortBuildings()
+            : createEuropeBuildings(),
       nearbyBuilding: null,
       enteredBuilding: null,
       theme,
-      portName: portName ?? (theme === 'zanzibar' ? 'Zanzibar Quay' : 'Seville'),
+      portName:
+        portName ??
+        (theme === 'zanzibar'
+          ? 'Zanzibar Quay'
+          : theme === 'london'
+            ? 'London Quay'
+            : 'Seville'),
     };
   }
 

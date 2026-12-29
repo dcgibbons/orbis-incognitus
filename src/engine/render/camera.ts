@@ -131,7 +131,12 @@ export class DioramaCameraController {
     this.panOffsetX += (this.targetPanOffsetX - this.panOffsetX) * dampFast;
     this.panOffsetZ += (this.targetPanOffsetZ - this.panOffsetZ) * dampFast;
 
-    this.currentFocusX += (followX - this.currentFocusX) * dampFollow;
+    if (Math.abs(followX - this.currentFocusX) > this.worldWidth * 0.45) {
+      this.currentFocusX = followX;
+      this.currentTargetX = clamp(followX + this.panOffsetX, 0, this.worldWidth);
+    } else {
+      this.currentFocusX += (followX - this.currentFocusX) * dampFollow;
+    }
     this.currentFocusZ += (followZ - this.currentFocusZ) * dampFollow;
 
     // Smoothly blend camera target from (party + pan) at local zoom toward board center at world-chart zoom.
