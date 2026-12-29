@@ -2,6 +2,17 @@
 
 Tracking the AI development "cost" (API turns and token usage) for each episode of the **Orbis Incognitus** anthology.
 
+## Cumulative Comparison
+
+| Milestone | Turns | Fresh Input | Cache Read | Output | Non-Cached | Gross Total |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Episode I: *Columbus*** *(engine + game)* | 518 | 6,065,658 | 80,733,273 | 930,651 | 6,996,309 | 87,729,582 |
+| **Episode II: *Livingstone*** *(+ music & polish)* | 128 | 1,969,838 | 26,581,807 | 301,373 | 2,271,211 | 28,853,018 |
+| **Cumulative Total (Ep I + II)** | **646** | **8,035,496** | **107,315,080** | **1,232,024** | **9,267,520** | **116,582,600** |
+
+- **Overall cumulative cache hit rate:** **93.0%** (`107,315,080` of `115,350,576` prompt tokens served from cache).
+- Episode II used **~32%** of Episode I's non-cached tokens thanks to the shared engine, 3D diorama renderer, and UI framework.
+
 ---
 
 ## Episode I: Columbus (`1492–1540`) — 2026-12-28
