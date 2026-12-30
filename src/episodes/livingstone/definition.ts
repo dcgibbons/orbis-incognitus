@@ -339,7 +339,7 @@ export const LIVINGSTONE_DEF: GameDefinition = {
   startingInventory: {
     men: 1,
     bearers: 6,
-    foodWeeks: 18,
+    foodWeeks: 30,
     goods: 40,
     gold: 500,
     ships: 0,

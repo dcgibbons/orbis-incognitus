@@ -1118,6 +1118,54 @@ export class AudioSynth {
     });
   }
 
+  /** Pitch-mapped acoustic return echo when an active Sonar / Survey pulse crosses a target. */
+  public playSonarEcho(
+    kind: 'shelf' | 'masonry' | 'megalith' | 'settlement',
+    strength: number,
+  ): void {
+    const s = Math.max(0.25, Math.min(1, strength));
+    this.withAudio((ctx, master) => {
+      const t = ctx.currentTime;
+      if (kind === 'shelf') {
+        const f = 310 + s * 80;
+        this.playTone(t, f, f * 0.94, 0.28, 'sine', 0.055 * s, master);
+      } else if (kind === 'settlement') {
+        this.playTone(t, 440, 434, 0.22, 'triangle', 0.05 * s, master);
+      } else if (kind === 'masonry') {
+        const f = 560 + s * 120;
+        this.playTone(t, f, f * 0.99, 0.42, 'triangle', 0.095 * s, master);
+        this.playTone(t + 0.04, f * 1.5, f * 1.49, 0.3, 'sine', 0.045 * s, master);
+      } else {
+        this.playTone(t, 784, 780, 0.72, 'triangle', 0.12 * s, master);
+        this.playTone(t + 0.03, 1175, 1170, 0.65, 'sine', 0.085 * s, master);
+      }
+    });
+  }
+
+  /** Mechanical winch transient + ascending tension tone during Push-Your-Luck strata pulls. */
+  public playFieldPullTension(layer: 1 | 2 | 3, hazardPct: number): void {
+    const h = Math.max(0, Math.min(1, hazardPct / 100));
+    this.withAudio((ctx, master) => {
+      const t = ctx.currentTime;
+      this.playNoiseBurst(t, 0.08, 650 + layer * 240, 1.4, 'bandpass', 0.09, master);
+      const base = 180 + layer * 55 + h * 190;
+      this.playTone(t + 0.04, base, base * 1.18, 0.32, 'triangle', 0.11, master);
+      if (h >= 0.65) {
+        this.playTone(t + 0.14, base * 1.06, base * 0.96, 0.28, 'sawtooth', 0.045, master);
+      }
+    });
+  }
+
+  /** Warm brass-and-bell chord when banking field survey haul safely. */
+  public playFieldBankSuccess(): void {
+    this.withAudio((ctx, master) => {
+      const t = ctx.currentTime;
+      this.playTone(t, NOTE.D4, NOTE.D4, 0.42, 'triangle', 0.1, master);
+      this.playTone(t + 0.08, NOTE.Fs4, NOTE.Fs4, 0.48, 'triangle', 0.1, master);
+      this.playTone(t + 0.16, NOTE.A4, NOTE.A4, 0.65, 'sine', 0.12, master);
+    });
+  }
+
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;

@@ -16,6 +16,8 @@ import {
   type InventoryItem,
   type MegalithSite,
   type RumorNode,
+  type ShipRigId,
+  type SpecialistId,
 } from '../types.ts';
 import type { WorldMap } from '../world/worldMap.ts';
 import type { Inventory } from './inventory.ts';
@@ -45,11 +47,182 @@ const SEASON_LABELS: Record<number, string> = {
   11: 'WINTER SOLSTICE',
 };
 
-export function isCelestialWindowOpen(window: CelestialWindow, month: number): boolean {
+export const MAX_EQUIPPED_RIGS = 2;
+export const FORWARD_BASE_CHARTER_COST = 140;
+export const HULL_REPAIR_COST_PER_PT = 2;
+export const DONATE_SPECIMEN_GOLD = 90;
+export const DONATE_SPECIMEN_CRED = 12;
+export const AUCTION_SPECIMEN_GOLD = 200;
+
+export interface ShipRigDef {
+  id: ShipRigId;
+  name: string;
+  costGold: number;
+  minCredibility: number;
+  summary: string;
+}
+
+export interface SpecialistDef {
+  id: SpecialistId;
+  name: string;
+  costGold: number;
+  minCredibility: number;
+  summary: string;
+}
+
+export const SHIP_RIG_CATALOG: readonly ShipRigDef[] = [
+  {
+    id: 'wide_echo_sounder',
+    name: 'Wide-Beam Echo-Sounder',
+    costGold: 110,
+    minCredibility: 0,
+    summary: '+12 sea Sonar range & longer echo trails (15s).',
+  },
+  {
+    id: 'reinforced_ice_bow',
+    name: 'Reinforced Ice-Bow',
+    costGold: 130,
+    minCredibility: 10,
+    summary: 'Cross polar waters (≥57°) & resist shallow-water grounding.',
+  },
+  {
+    id: 'diving_bell',
+    name: 'Pressurized Diving Bell',
+    costGold: 140,
+    minCredibility: 15,
+    summary: 'Unlocks submerged Layer 3 & cuts underwater pull hazard (−14).',
+  },
+  {
+    id: 'survey_seaplane',
+    name: 'Survey Seaplane',
+    costGold: 160,
+    minCredibility: 20,
+    summary: '+14 land Survey range & aerial fog reveal (r=5) on echoes.',
+  },
+];
+
+export const SPECIALIST_CATALOG: readonly SpecialistDef[] = [
+  {
+    id: 'fixer',
+    name: 'Harbor Fixer',
+    costGold: 90,
+    minCredibility: 0,
+    summary: '30% off supplies/repairs/charters/fares; +25% Auction payout.',
+  },
+  {
+    id: 'master_diver',
+    name: 'Master Diver',
+    costGold: 95,
+    minCredibility: 0,
+    summary: '−10 submerged hazard, +25% underwater haul, halves collapse HP loss.',
+  },
+  {
+    id: 'geophysicist',
+    name: 'Field Geophysicist',
+    costGold: 115,
+    minCredibility: 10,
+    summary: 'Halves Pulse (Q) cooldown (0.9s), −10 land hazard, +2 Cred/pull.',
+  },
+  {
+    id: 'archaeo_astronomer',
+    name: 'Archaeo-Astronomer',
+    costGold: 120,
+    minCredibility: 15,
+    summary: 'Widens Equinox & Solstice alignment windows by ±1 month.',
+  },
+];
+
+export function isCelestialWindowOpen(
+  window: CelestialWindow,
+  month: number,
+  wideWindow = false,
+): boolean {
   const m = ((Math.floor(month) % 12) + 12) % 12;
   if (window === 'any') return true;
-  if (window === 'equinox') return m === 2 || m === 8;
-  return m === 5 || m === 11;
+  if (window === 'equinox') {
+    return wideWindow
+      ? m === 1 || m === 2 || m === 3 || m === 7 || m === 8 || m === 9
+      : m === 2 || m === 8;
+  }
+  return wideWindow
+    ? m === 4 || m === 5 || m === 6 || m === 10 || m === 11 || m === 0
+    : m === 5 || m === 11;
+}
+
+export function normalizeBeforeIceStatus(status: BeforeIceStatus): BeforeIceStatus {
+  if (status.lastGrantYear === undefined) status.lastGrantYear = 1920;
+  if (status.maxHull === undefined) status.maxHull = 100;
+  if (status.hull === undefined) status.hull = status.maxHull;
+  if (!Array.isArray(status.ownedRigs)) status.ownedRigs = [];
+  if (!Array.isArray(status.equippedRigs)) status.equippedRigs = [];
+  if (!Array.isArray(status.hiredSpecialists)) status.hiredSpecialists = [];
+  if (!Array.isArray(status.charteredBases) || status.charteredBases.length === 0) {
+    status.charteredBases = ['port-london'];
+  }
+  return status;
+}
+
+export function hasEquippedRig(
+  status: BeforeIceStatus | null | undefined,
+  rigId: ShipRigId,
+): boolean {
+  return Boolean(status?.equippedRigs?.includes(rigId));
+}
+
+export function hasHiredSpecialist(
+  status: BeforeIceStatus | null | undefined,
+  specId: SpecialistId,
+): boolean {
+  return Boolean(status?.hiredSpecialists?.includes(specId));
+}
+
+export function isBaseChartered(
+  status: BeforeIceStatus | null | undefined,
+  hubId: string | null | undefined,
+): boolean {
+  if (!hubId) return false;
+  if (hubId === 'port-london') return true;
+  return Boolean(status?.charteredBases?.includes(hubId));
+}
+
+export function getMaxSpecialistSlots(credibility: number): number {
+  if (credibility >= 65) return 4;
+  if (credibility >= 30) return 3;
+  return 2;
+}
+
+export function getAnnualGrantAmount(grantLevel: number): number {
+  if (grantLevel >= 5) return 450;
+  if (grantLevel === 4) return 320;
+  if (grantLevel === 3) return 220;
+  if (grantLevel === 2) return 140;
+  return 80;
+}
+
+export function getPortCostMultiplier(
+  status: BeforeIceStatus | null | undefined,
+  hubId?: string | null,
+): number {
+  let mult = 1;
+  if (hasHiredSpecialist(status, 'fixer')) mult *= 0.7;
+  if (hubId && hubId !== 'port-london' && isBaseChartered(status, hubId)) mult *= 0.75;
+  return Math.max(0.5, mult);
+}
+
+export function getNextBeforeIceMilestone(status: BeforeIceStatus): string {
+  const c = status.credibility;
+  if (c < 10) return `${10 - c}% Cred to Ice-Bow & Geophysicist`;
+  if (c < 15) return `${15 - c}% Cred to Diving Bell & Astronomer`;
+  if (c < 20) return `${20 - c}% Cred to Survey Seaplane`;
+  if (c < 25) return `${25 - c}% Cred to Annual Grant II (£140/yr)`;
+  if (c < 30) return `${30 - c}% Cred to 3rd Specialist Crew Slot`;
+  if (c < 50) return `${50 - c}% Cred to Annual Grant III (£220/yr)`;
+  if (c < 65) return `${65 - c}% Cred to 4th Specialist Crew Slot`;
+  if (!status.triangulated) {
+    return `Decode ${Math.max(0, 5 - status.tabletsDecoded)} more Star-Tablet(s) to triangulate Sanctuary`;
+  }
+  if (!status.keystoneRecovered) return 'Recover the Precessional Keystone at First Dawn Sanctuary';
+  return 'Return to London Quay to present your final dossier!';
 }
 
 export function getCelestialSeasonLabel(month: number): string | null {
@@ -63,7 +236,7 @@ export function createInitialBeforeIceStatus(
 ): BeforeIceStatus {
   const sites = world.data.megalithSites ?? [];
   const totalTablets = sites.filter((s) => !s.isPrimeSanctuary).length;
-  return {
+  return normalizeBeforeIceStatus({
     credibility: 0,
     grantLevel: 1,
     tabletsDecoded: 0,
@@ -80,7 +253,7 @@ export function createInitialBeforeIceStatus(
     victory: false,
     rankTitle: 'Dismissed Fringe',
     score: 0,
-  };
+  });
 }
 
 export function getBeforeIceRank(status: BeforeIceStatus): string {
@@ -163,9 +336,10 @@ export function attemptExcavateMegalith(
     };
   }
 
-  const missing = site.requiredGearTags.filter(
-    (tag) => !inventory.raw.items.some((i) => i.tags.includes(tag)),
-  );
+  const missing = site.requiredGearTags.filter((tag) => {
+    if (tag === 'diving_bell' && hasEquippedRig(status, 'diving_bell')) return false;
+    return !inventory.raw.items.some((i) => i.tags.includes(tag));
+  });
   if (missing.length > 0) {
     const labels = missing.map((t) => GEAR_LABELS[t] ?? t).join(', ');
     return {
@@ -174,7 +348,8 @@ export function attemptExcavateMegalith(
     };
   }
 
-  if (!isCelestialWindowOpen(site.celestialWindow, clock.month)) {
+  const wideWindow = hasHiredSpecialist(status, 'archaeo_astronomer');
+  if (!isCelestialWindowOpen(site.celestialWindow, clock.month, wideWindow)) {
     const when = site.celestialWindow === 'equinox' ? 'MAR or SEP (Equinox)' : 'JUN or DEC (Solstice)';
     return {
       ok: false,
@@ -238,8 +413,8 @@ export function submitEvidenceAtCongress(
   if (specimens.length > 0) {
     for (const spec of specimens) {
       inventory.removeItem(spec.id);
-      goldGranted += 90;
-      status.credibility = Math.min(100, status.credibility + 8);
+      goldGranted += DONATE_SPECIMEN_GOLD;
+      status.credibility = Math.min(100, status.credibility + DONATE_SPECIMEN_CRED);
     }
     status.grantLevel = 1 + Math.floor(status.credibility / 25);
     inventory.addGold(goldGranted);
@@ -296,8 +471,228 @@ export function submitEvidenceAtCongress(
     victory: false,
     specimensArchived: specimens.length,
     goldGranted,
-    message: `Archived ${specimens.length} specimen(s): +${goldGranted}g grant, Credibility now ${status.credibility}% (Tier ${status.grantLevel}).`,
+    message: `Donated ${specimens.length} specimen(s): +£${goldGranted}, +${specimens.length * DONATE_SPECIMEN_CRED} Cred (now ${status.credibility}% · Tier ${status.grantLevel}).`,
   };
+}
+
+export function disburseAnnualGrant(
+  status: BeforeIceStatus,
+  inventory: Inventory,
+  currentYear: number,
+): { paid: boolean; yearsPaid: number; amount: number; message: string } {
+  normalizeBeforeIceStatus(status);
+  const lastYear = status.lastGrantYear ?? 1920;
+  if (currentYear <= lastYear) {
+    return { paid: false, yearsPaid: 0, amount: 0, message: '' };
+  }
+  const yearsPaid = currentYear - lastYear;
+  const perYear = getAnnualGrantAmount(status.grantLevel);
+  const amount = yearsPaid * perYear;
+  status.lastGrantYear = currentYear;
+  inventory.addGold(amount);
+  return {
+    paid: true,
+    yearsPaid,
+    amount,
+    message:
+      yearsPaid === 1
+        ? `Annual Congress Grant (Tier ${status.grantLevel}): +£${amount} received!`
+        : `${yearsPaid} Annual Congress Grants (Tier ${status.grantLevel}): +£${amount} received!`,
+  };
+}
+
+export function auctionSpecimensAtPort(
+  inventory: Inventory,
+  status: BeforeIceStatus,
+): { ok: boolean; specimensSold: number; goldEarned: number; message: string } {
+  normalizeBeforeIceStatus(status);
+  const specimens = inventory.raw.items.filter((i) => i.tags.includes('specimen'));
+  if (specimens.length === 0) {
+    return {
+      ok: false,
+      specimensSold: 0,
+      goldEarned: 0,
+      message: 'No field specimens in Pack to auction.',
+    };
+  }
+  const hasFixer = hasHiredSpecialist(status, 'fixer');
+  const unitPrice = hasFixer ? Math.round(AUCTION_SPECIMEN_GOLD * 1.25) : AUCTION_SPECIMEN_GOLD;
+  let goldEarned = 0;
+  for (const spec of specimens) {
+    inventory.removeItem(spec.id);
+    goldEarned += unitPrice;
+  }
+  inventory.addGold(goldEarned);
+  return {
+    ok: true,
+    specimensSold: specimens.length,
+    goldEarned,
+    message: `Auctioned ${specimens.length} specimen(s) privately: +£${goldEarned} (+0 Credibility${hasFixer ? ', Fixer bonus' : ''}).`,
+  };
+}
+
+export function repairHullAtPort(
+  status: BeforeIceStatus,
+  inventory: Inventory,
+  hubId: string | null | undefined,
+): { ok: boolean; repaired: number; cost: number; message: string } {
+  normalizeBeforeIceStatus(status);
+  if (!isBaseChartered(status, hubId)) {
+    return {
+      ok: false,
+      repaired: 0,
+      cost: 0,
+      message: 'Charter this forward base first to use drydock repairs.',
+    };
+  }
+  const missing = Math.max(0, (status.maxHull ?? 100) - (status.hull ?? 100));
+  if (missing === 0) {
+    return { ok: true, repaired: 0, cost: 0, message: 'Hull is already at 100% integrity.' };
+  }
+  const cost = Math.max(1, Math.round(missing * HULL_REPAIR_COST_PER_PT * getPortCostMultiplier(status, hubId)));
+  if (!inventory.spendGold(cost)) {
+    return { ok: false, repaired: 0, cost, message: `Drydock repair costs £${cost}.` };
+  }
+  status.hull = status.maxHull ?? 100;
+  return {
+    ok: true,
+    repaired: missing,
+    cost,
+    message: `Hull repaired (+${missing}) for £${cost}.`,
+  };
+}
+
+export function charterForwardBase(
+  status: BeforeIceStatus,
+  inventory: Inventory,
+  hubId: string | null | undefined,
+  hubLabel: string,
+): { ok: boolean; cost: number; message: string } {
+  normalizeBeforeIceStatus(status);
+  if (!hubId) {
+    return { ok: false, cost: 0, message: 'Dock at a port hub to charter a forward base.' };
+  }
+  if (isBaseChartered(status, hubId)) {
+    return { ok: true, cost: 0, message: `${hubLabel} is already a chartered expedition base.` };
+  }
+  const cost = Math.round(FORWARD_BASE_CHARTER_COST * getPortCostMultiplier(status, null));
+  if (!inventory.spendGold(cost)) {
+    return { ok: false, cost, message: `Chartering ${hubLabel} costs £${cost}.` };
+  }
+  status.charteredBases!.push(hubId);
+  return {
+    ok: true,
+    cost,
+    message: `Chartered ${hubLabel} as a Forward Base (−25% local prices, drydock & refit unlocked)!`,
+  };
+}
+
+export function buyOrToggleShipRig(
+  status: BeforeIceStatus,
+  inventory: Inventory,
+  rigId: ShipRigId,
+  hubId: string | null | undefined,
+): { ok: boolean; action: 'bought' | 'equipped' | 'unequipped' | 'none'; message: string } {
+  normalizeBeforeIceStatus(status);
+  if (!isBaseChartered(status, hubId)) {
+    return {
+      ok: false,
+      action: 'none',
+      message: 'Charter this forward base first to buy or swap ship rigs.',
+    };
+  }
+  const def = SHIP_RIG_CATALOG.find((r) => r.id === rigId);
+  if (!def) {
+    return { ok: false, action: 'none', message: 'Unknown ship rig.' };
+  }
+  const owned = status.ownedRigs!;
+  const equipped = status.equippedRigs!;
+
+  if (owned.includes(rigId)) {
+    const idx = equipped.indexOf(rigId);
+    if (idx >= 0) {
+      equipped.splice(idx, 1);
+      return { ok: true, action: 'unequipped', message: `Stowed ${def.name}.` };
+    }
+    if (equipped.length >= MAX_EQUIPPED_RIGS) {
+      return {
+        ok: false,
+        action: 'none',
+        message: `All ${MAX_EQUIPPED_RIGS} rig slots are full — stow another rig first.`,
+      };
+    }
+    equipped.push(rigId);
+    return { ok: true, action: 'equipped', message: `Fitted ${def.name}.` };
+  }
+
+  if (status.credibility < def.minCredibility) {
+    return {
+      ok: false,
+      action: 'none',
+      message: `Requires ${def.minCredibility}% Credibility.`,
+    };
+  }
+  const cost = Math.round(def.costGold * getPortCostMultiplier(status, hubId));
+  if (!inventory.spendGold(cost)) {
+    return { ok: false, action: 'none', message: `${def.name} costs £${cost}.` };
+  }
+  owned.push(rigId);
+  if (equipped.length < MAX_EQUIPPED_RIGS) {
+    equipped.push(rigId);
+    return { ok: true, action: 'bought', message: `Purchased & fitted ${def.name} (£${cost}).` };
+  }
+  return {
+    ok: true,
+    action: 'bought',
+    message: `Purchased ${def.name} (£${cost}). Stow a rig to fit it.`,
+  };
+}
+
+export function hireOrDismissSpecialist(
+  status: BeforeIceStatus,
+  inventory: Inventory,
+  specId: SpecialistId,
+  hubId: string | null | undefined,
+): { ok: boolean; action: 'hired' | 'dismissed' | 'none'; message: string } {
+  normalizeBeforeIceStatus(status);
+  if (!isBaseChartered(status, hubId)) {
+    return {
+      ok: false,
+      action: 'none',
+      message: 'Charter this forward base first to recruit or dismiss specialists.',
+    };
+  }
+  const def = SPECIALIST_CATALOG.find((s) => s.id === specId);
+  if (!def) {
+    return { ok: false, action: 'none', message: 'Unknown specialist.' };
+  }
+  const hired = status.hiredSpecialists!;
+  const idx = hired.indexOf(specId);
+  if (idx >= 0) {
+    hired.splice(idx, 1);
+    return { ok: true, action: 'dismissed', message: `Released ${def.name} from roster.` };
+  }
+  if (status.credibility < def.minCredibility) {
+    return {
+      ok: false,
+      action: 'none',
+      message: `Requires ${def.minCredibility}% Credibility.`,
+    };
+  }
+  const maxSlots = getMaxSpecialistSlots(status.credibility);
+  if (hired.length >= maxSlots) {
+    return {
+      ok: false,
+      action: 'none',
+      message: `All ${maxSlots} specialist slots are filled (reach higher Credibility for more slots).`,
+    };
+  }
+  const cost = Math.round(def.costGold * getPortCostMultiplier(status, hubId));
+  if (!inventory.spendGold(cost)) {
+    return { ok: false, action: 'none', message: `Retaining ${def.name} costs £${cost}.` };
+  }
+  hired.push(specId);
+  return { ok: true, action: 'hired', message: `Hired ${def.name} (£${cost})!` };
 }
 
 function cardinalWrapped(

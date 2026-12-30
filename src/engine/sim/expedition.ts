@@ -22,6 +22,7 @@ import {
   type ExpeditionState,
   type FieldSite,
   type GameDefinition,
+  type GoldMine,
   type HudSnapshot,
   type LivingstoneExpeditionStatus,
   type MegalithSite,
@@ -145,6 +146,7 @@ export class ExpeditionController {
   private demoMode = false;
   private demoStuckSec = 0;
   private demoLastTileKey = '';
+  private allowPolarWaters = false;
 
   constructor(
     world: WorldMap,
@@ -210,6 +212,18 @@ export class ExpeditionController {
       this.checkDiscoveries(Math.floor(this.state.x), Math.floor(this.state.y));
       this.markCurrentHubVisited();
     }
+  }
+
+  public setAllowPolarWaters(allowed: boolean): void {
+    this.allowPolarWaters = allowed;
+  }
+
+  public isActivelyMoving(): boolean {
+    return (
+      this.movingStep ||
+      (this.state.autopilot && this.state.targetX !== null && this.state.targetY !== null) ||
+      this.demoMode
+    );
   }
 
   public syncClockCursor(): void {
@@ -770,12 +784,25 @@ export class ExpeditionController {
       if (this.usesHubAndHealthRules() && this.state.health) {
         const tx = Math.floor(this.world.normalizeX(this.state.x));
         const ty = Math.floor(this.state.y);
+        const dockedAtPort = Boolean(
+          this.world.findNearbyStructure(this.state.x, this.state.y, 2.5, 'PORT'),
+        );
         let starving = false;
 
-        if (this.inventory.raw.foodWeeks > 0) {
+        if (dockedAtPort) {
+          this.state.starvingWeeks = 0;
+          this.state.panicked = false;
+        } else if (this.inventory.raw.foodWeeks > 0) {
           this.inventory.spendFood(1);
           this.state.starvingWeeks = 0;
           this.state.panicked = false;
+
+          if (this.inventory.raw.foodWeeks === 8 || this.inventory.raw.foodWeeks === 4) {
+            this.emitAlert(
+              `Low provisions (${this.inventory.raw.foodWeeks} weeks left) — resupply at a Port or village!`,
+              false,
+            );
+          }
 
           const lat = this.world.getLatitudeDeg(this.state.y);
           if (Math.abs(lat) < 24 && this.inventory.raw.foodWeeks >= 6 && this.rng.chance(0.015)) {
@@ -984,6 +1011,22 @@ export class ExpeditionController {
     this.events.emit({ type: 'modeChange', mode: 'ship', x: ship.x, y: ship.y });
     this.revealAroundParty();
     return { ok: true, structureId: null };
+  }
+
+  findNearbyQuarry(maxDist = 2.4): GoldMine | null {
+    if (!this.isBeforeIceMode()) return null;
+    const mines = this.world.data.goldMines;
+    let best: GoldMine | null = null;
+    let bestDist = maxDist;
+    for (const m of mines) {
+      if (m.worked) continue;
+      const dist = this.world.distanceTiles(this.state.x, this.state.y, m.x, m.y);
+      if (dist <= bestDist) {
+        best = m;
+        bestDist = dist;
+      }
+    }
+    return best;
   }
 
   findNearbyFieldSite(maxDist = 1.8): FieldSite | null {
@@ -1331,13 +1374,15 @@ export class ExpeditionController {
     if (!this.world.inBounds(toX, toY)) {
       return { allowed: false, nextMode: this.state.mode };
     }
-    const polar = checkPolarBarrier(this.world.getLatitudeDeg(toY));
-    if (polar.blocked) {
-      return {
-        allowed: false,
-        nextMode: this.state.mode,
-        blockedAlert: polar.message,
-      };
+    if (!this.allowPolarWaters) {
+      const polar = checkPolarBarrier(this.world.getLatitudeDeg(toY));
+      if (polar.blocked) {
+        return {
+          allowed: false,
+          nextMode: this.state.mode,
+          blockedAlert: polar.message,
+        };
+      }
     }
 
     const normToX = Math.floor(this.world.normalizeX(toX));
@@ -1898,8 +1943,11 @@ export class ExpeditionController {
         m.discovered = true;
         const points = 250;
         this.state.scores.mines += points;
-        const title = 'A GOLD MINE!';
-        const detail = `Rich ore vein discovered at (${m.x}, ${m.y}). +${points} pts`;
+        const isQuarry = this.isBeforeIceMode();
+        const title = isQuarry ? 'AN ANCIENT QUARRY!' : 'A GOLD MINE!';
+        const detail = isQuarry
+          ? `Worked basalt & ore vein discovered at (${m.x}, ${m.y}) — press X to survey. +${points} pts`
+          : `Rich ore vein discovered at (${m.x}, ${m.y}). +${points} pts`;
         this.events.emit({
           type: 'discovery',
           payload: { kind: 'mine', title, detail, x: m.x, y: m.y, points },
@@ -2202,6 +2250,7 @@ export class ExpeditionController {
       livingstoneStatus: campaignMeta?.livingstoneStatus ?? null,
       beforeIceStatus: campaignMeta?.beforeIceStatus ?? null,
       nearbyMegalith: this.findNearbyMegalith(2.4),
+      nearbyQuarry: this.findNearbyQuarry(2.4),
       bathymetryActive: Boolean(campaignMeta?.bathymetryActive),
       celestialSeasonLabel: this.isBeforeIceMode() ? getCelestialSeasonLabel(clockState.month) : null,
     };

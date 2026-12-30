@@ -23,6 +23,7 @@ export interface VillageBarCallbacks {
   onDeclineNegotiation?(): void;
   onToggleLocalGoods?(): void;
   onBuyLocalGood?(goodId: string): void;
+  onBuyVillageFood?(): void;
   onRestAtVillage?(): void;
 }
 
@@ -122,6 +123,7 @@ export class VillageBar {
   private readonly handItemBtn: HTMLButtonElement;
   private readonly clueBtn: HTMLButtonElement;
   private readonly localGoodsBtn: HTMLButtonElement;
+  private readonly buyFoodBtn: HTMLButtonElement;
   private readonly restVillageBtn: HTMLButtonElement;
   private readonly excavateBtn: HTMLButtonElement;
   private readonly leaveBtn: HTMLButtonElement;
@@ -404,6 +406,12 @@ export class VillageBar {
       this.renderLocalGoods();
     });
 
+    this.buyFoodBtn = createEl('button', 'hud-btn', 'Buy Food (+8 wks · 20g)');
+    this.buyFoodBtn.type = 'button';
+    this.buyFoodBtn.hidden = true;
+    this.buyFoodBtn.title = 'Buy 8 weeks of provisions from village stores for 20g';
+    this.buyFoodBtn.addEventListener('click', () => this.callbacks.onBuyVillageFood?.());
+
     this.restVillageBtn = createEl('button', 'hud-btn', 'Rest (1 wk)');
     this.restVillageBtn.type = 'button';
     this.restVillageBtn.hidden = true;
@@ -432,6 +440,7 @@ export class VillageBar {
       this.handItemBtn,
       this.clueBtn,
       this.localGoodsBtn,
+      this.buyFoodBtn,
       this.restVillageBtn,
       this.excavateBtn,
       this.leaveBtn,
@@ -582,6 +591,13 @@ export class VillageBar {
     this.localGoodsBtn.disabled = eliminated || inCombat;
     this.localGoodsBtn.classList.toggle('is-active', peacefulMode && this.goodsOpen);
     this.localGoodsBtn.setAttribute('aria-expanded', String(peacefulMode && this.goodsOpen));
+
+    this.buyFoodBtn.hidden = !peacefulMode;
+    this.buyFoodBtn.disabled = eliminated || inCombat || inv.gold < 20;
+    this.buyFoodBtn.title =
+      inv.gold < 20
+        ? 'Need 20g to buy 8 weeks of provisions'
+        : 'Buy 8 weeks of provisions from village stores for 20g';
 
     this.restVillageBtn.hidden = !peacefulMode;
     this.restVillageBtn.disabled = eliminated || inCombat;

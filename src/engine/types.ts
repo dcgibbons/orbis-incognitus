@@ -160,6 +160,7 @@ export interface GoldMine {
   x: number;
   y: number;
   discovered: boolean;
+  worked?: boolean;
 }
 
 export interface RiverEndpoint {
@@ -400,6 +401,18 @@ export type MegalithId =
 
 export type CelestialWindow = 'any' | 'equinox' | 'solstice';
 
+export type ShipRigId =
+  | 'wide_echo_sounder'
+  | 'diving_bell'
+  | 'survey_seaplane'
+  | 'reinforced_ice_bow';
+
+export type SpecialistId =
+  | 'master_diver'
+  | 'archaeo_astronomer'
+  | 'fixer'
+  | 'geophysicist';
+
 export interface MegalithSite {
   id: MegalithId;
   name: string;
@@ -433,6 +446,14 @@ export interface BeforeIceStatus {
   victory: boolean;
   rankTitle: string;
   score: number;
+  /** Phase B economy & loadout fields (optional for legacy save compatibility). */
+  lastGrantYear?: number;
+  hull?: number;
+  maxHull?: number;
+  ownedRigs?: ShipRigId[];
+  equippedRigs?: ShipRigId[];
+  hiredSpecialists?: SpecialistId[];
+  charteredBases?: string[];
 }
 
 export type ClockSpeed = 0 | 1 | 2 | 4;
@@ -758,6 +779,7 @@ export interface SaveSnapshotV1 {
     visitedCount?: number;
   }>;
   discoveredMineIds: number[];
+  workedMineIds?: number[];
   discoveredRiverEndpoints: Array<{ id: number; mouth: boolean; source: boolean }>;
   discoveredLandmarkIds: number[];
   structures: Structure[];
@@ -895,6 +917,8 @@ export interface HudSnapshot {
   livingstoneStatus: LivingstoneExpeditionStatus | null;
   beforeIceStatus: BeforeIceStatus | null;
   nearbyMegalith: MegalithSite | null;
+  nearbyQuarry: GoldMine | null;
   bathymetryActive: boolean;
   celestialSeasonLabel: string | null;
+  tipsEnabled?: boolean;
 }

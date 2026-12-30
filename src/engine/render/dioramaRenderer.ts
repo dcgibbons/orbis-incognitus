@@ -14,6 +14,8 @@ import { InteriorDioramaRenderer } from './interiorRenderer.ts';
 import { PALETTE } from './palette.ts';
 import { PartyMesh } from './partyMesh.ts';
 import { WorldProps } from './props.ts';
+import { SonarOverlay } from './sonarOverlay.ts';
+import type { SonarBearingHint, SonarEcho, SonarPulseState } from '../sim/fieldOps.ts';
 
 export interface DioramaRendererOptions {
   fogEnabled?: boolean;
@@ -198,7 +200,9 @@ export class DioramaRenderer {
   private terrainGroup = new THREE.Group();
   private tabletopGroup = new THREE.Group();
   private props = new WorldProps();
+  private sonarOverlay = new SonarOverlay();
   private partyMesh = new PartyMesh();
+  private readonly projVec = new THREE.Vector3();
   private interiorRenderer: InteriorDioramaRenderer;
   private sceneMode: ActiveSceneMode = 'overworld';
 
@@ -304,6 +308,7 @@ export class DioramaRenderer {
     this.scene.add(this.tabletopGroup);
     this.scene.add(this.terrainGroup);
     this.scene.add(this.props.group);
+    this.scene.add(this.sonarOverlay.group);
     this.scene.add(this.partyMesh.group);
     this.scene.add(this.partyMesh.waypointGroup);
   }
@@ -581,6 +586,7 @@ export class DioramaRenderer {
     this.buildTabletopEnvironment(world, gameDef);
     this.rebuildAllChunks();
     this.props.setWorld(world, gameDef, this.fogEnabled, this.month);
+    this.sonarOverlay.clear();
     this.pendingPropsRefresh = false;
     this.pendingFullRebuild = false;
     this.pendingPartySnap = true;
@@ -694,6 +700,34 @@ export class DioramaRenderer {
     this.triangulated = triangulated;
     if (!this.world) return;
     this.props.refreshMegaliths(this.world, this.fogEnabled, this.bathymetryLens, this.triangulated);
+  }
+
+  /** Updates active 3D Sonar / Survey Pulse rings, echo blips, and bearing chevron. */
+  syncSonarOverlay(
+    pulses: readonly SonarPulseState[],
+    echoes: readonly SonarEcho[],
+    bearingHint: SonarBearingHint | null,
+  ): void {
+    const px = this.expedition ? this.expedition.x : 0;
+    const py = this.expedition ? this.expedition.y : 0;
+    this.sonarOverlay.sync(pulses, echoes, this.world, px, py, bearingHint, this.elapsedSeconds);
+  }
+
+  /** Projects a 3D world point to container-relative CSS pixel coordinates without allocating. */
+  projectWorldToScreen(
+    worldX: number,
+    worldY: number,
+    worldZ: number,
+  ): { x: number; y: number; visible: boolean } {
+    const w = this.container.clientWidth || window.innerWidth || 1280;
+    const h = this.container.clientHeight || window.innerHeight || 720;
+    this.projVec.set(worldX, worldY, worldZ).project(this.cameraController.camera);
+    const inFront = this.projVec.z >= -1 && this.projVec.z <= 1;
+    return {
+      x: (this.projVec.x * 0.5 + 0.5) * w,
+      y: (-this.projVec.y * 0.5 + 0.5) * h,
+      visible: inFront && this.projVec.x >= -1.15 && this.projVec.x <= 1.15 && this.projVec.y >= -1.15 && this.projVec.y <= 1.15,
+    };
   }
 
   /** Triggers a brief (~0.35s) subtle camera micro-shake and warm amber-crimson directional flash. */
@@ -841,6 +875,7 @@ export class DioramaRenderer {
     this.clearChunks();
     this.clearTabletop();
     this.props.dispose();
+    this.sonarOverlay.dispose();
     this.partyMesh.dispose();
     this.interiorRenderer.dispose();
     this.chunkMaterial.dispose();

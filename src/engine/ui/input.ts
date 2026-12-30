@@ -15,6 +15,7 @@ export interface InputCallbacks {
   onOpenPack?: () => void;
   onToggleBathymetry?: () => void;
   onExcavateMegalith?: () => void;
+  onSonarPulse?: () => void;
   onStrike?: () => void;
   shouldInterceptSpace?: () => boolean;
   onEscape?: () => void;
@@ -222,6 +223,9 @@ export class InputController {
         break;
       case 'KeyX':
         this.callbacks.onExcavateMegalith?.();
+        break;
+      case 'KeyQ':
+        this.callbacks.onSonarPulse?.();
         break;
       case 'BracketLeft':
         this.stepSpeed(-1);

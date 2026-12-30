@@ -148,8 +148,10 @@ export function createSaveSnapshot(args: CreateSaveArgs): SaveSnapshotV1 {
   }));
 
   const discoveredMineIds: number[] = [];
+  const workedMineIds: number[] = [];
   for (const m of world.data.goldMines) {
     if (m.discovered) discoveredMineIds.push(m.id);
+    if (m.worked) workedMineIds.push(m.id);
   }
 
   const discoveredRiverEndpoints: Array<{ id: number; mouth: boolean; source: boolean }> = [];
@@ -205,6 +207,7 @@ export function createSaveSnapshot(args: CreateSaveArgs): SaveSnapshotV1 {
     exploredMacroTiles: expedition.getExploredMacroTiles(),
     settlementsDelta,
     discoveredMineIds,
+    ...(workedMineIds.length > 0 ? { workedMineIds } : {}),
     discoveredRiverEndpoints,
     discoveredLandmarkIds,
     structures: world.data.structures.map(cloneStructure),
@@ -297,10 +300,12 @@ export function applySaveSnapshot(
     s.visitedCount = d.visitedCount;
   }
 
-  // Restore discovered gold mines
+  // Restore discovered & worked gold mines / ancient quarries
   const mineSet = new Set(snapshot.discoveredMineIds);
+  const workedMineSet = new Set(snapshot.workedMineIds ?? []);
   for (const m of args.world.data.goldMines) {
     m.discovered = mineSet.has(m.id);
+    m.worked = workedMineSet.has(m.id);
   }
 
   // Restore discovered river endpoints

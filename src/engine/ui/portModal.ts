@@ -1,3 +1,19 @@
+import {
+  AUCTION_SPECIMEN_GOLD,
+  DONATE_SPECIMEN_CRED,
+  DONATE_SPECIMEN_GOLD,
+  FORWARD_BASE_CHARTER_COST,
+  HULL_REPAIR_COST_PER_PT,
+  MAX_EQUIPPED_RIGS,
+  SHIP_RIG_CATALOG,
+  SPECIALIST_CATALOG,
+  getAnnualGrantAmount,
+  getMaxSpecialistSlots,
+  getNextBeforeIceMilestone,
+  getPortCostMultiplier,
+  hasHiredSpecialist,
+  isBaseChartered,
+} from '../sim/beforeIce.ts';
 import type {
   BeforeIceStatus,
   ClockState,
@@ -8,10 +24,12 @@ import type {
   LivingstoneExpeditionStatus,
   MegalithSite,
   RumorNode,
+  ShipRigId,
+  SpecialistId,
   Structure,
 } from '../types.ts';
 
-export type PortTab = 'trade' | 'travel' | 'dossier' | 'save';
+export type PortTab = 'trade' | 'loadout' | 'travel' | 'dossier' | 'save';
 
 export interface PortModalState {
   hub: Structure | null;
@@ -36,6 +54,11 @@ export interface PortModalCallbacks {
   onRestAtInn?(): { ok: boolean; error?: string; message?: string };
   onSellHandItem(): ItemOfferResult;
   onSubmitEvidence?(presentFinal: boolean): { ok: boolean; message: string; victory?: boolean };
+  onAuctionSpecimens?(): { ok: boolean; message: string };
+  onRepairHull?(): { ok: boolean; message: string };
+  onCharterBase?(): { ok: boolean; message: string };
+  onToggleRig?(rigId: ShipRigId): { ok: boolean; message: string };
+  onToggleSpecialist?(specId: SpecialistId): { ok: boolean; message: string };
   onWaitMonth?(): { ok: boolean; message: string };
   onSetCourse?(x: number, y: number, label: string): void;
   onBookPassage(route: FastTravelRoute): { ok: boolean; error?: string };
@@ -74,9 +97,13 @@ export class PortModal {
 
   private readonly bannerEl: HTMLElement;
   private readonly handSellBoxEl: HTMLElement;
+  private readonly foodBtn: HTMLButtonElement;
   private readonly innBtn: HTMLButtonElement;
   private readonly tradeWaitBtn: HTMLButtonElement;
   private readonly catalogListEl: HTMLElement;
+  private readonly loadoutHeaderEl: HTMLElement;
+  private readonly rigListEl: HTMLElement;
+  private readonly specialistListEl: HTMLElement;
   private readonly routesListEl: HTMLElement;
   private readonly dossierHeaderEl: HTMLElement;
   private readonly dossierListEl: HTMLElement;
@@ -121,6 +148,7 @@ export class PortModal {
     tabs.setAttribute('role', 'tablist');
     for (const tabDef of [
       { id: 'trade' as const, label: 'Outfitter & Trader' },
+      { id: 'loadout' as const, label: 'Refit & Crew' },
       { id: 'travel' as const, label: 'Ticket Office' },
       { id: 'dossier' as const, label: 'Star-Atlas' },
       { id: 'save' as const, label: 'Society Log' },
@@ -149,9 +177,9 @@ export class PortModal {
     this.handSellBoxEl = createEl('div', 'court-callout is-neutral');
 
     const supplyRow = createEl('div', 'europe-home-actions');
-    const foodBtn = createEl('button', 'hud-btn', 'Buy Provisions (+10 wks · 25g)');
-    foodBtn.type = 'button';
-    foodBtn.addEventListener('click', () => {
+    this.foodBtn = createEl('button', 'hud-btn', 'Buy Provisions (+10 wks · 25g)');
+    this.foodBtn.type = 'button';
+    this.foodBtn.addEventListener('click', () => {
       const res = this.callbacks.onBuyProvisions();
       this.banner = res.ok
         ? { message: 'Purchased 10 weeks of provisions.', kind: 'success' }
@@ -187,12 +215,28 @@ export class PortModal {
       this.banner = { message: res.message, kind: res.ok ? 'success' : 'error' };
       this.refresh();
     });
-    supplyRow.append(foodBtn, bearerBtn, this.innBtn, this.tradeWaitBtn);
+    supplyRow.append(this.foodBtn, bearerBtn, this.innBtn, this.tradeWaitBtn);
 
     const catLabel = createEl('div', 'hud-micro-label', 'Expedition Equipment & Trade Goods');
     this.catalogListEl = createEl('div', 'pack-grid');
     tradePanel.append(this.handSellBoxEl, supplyRow, catLabel, this.catalogListEl);
     this.panels.set('trade', tradePanel);
+
+    // Tab 1b: Refit & Crew (Episode III horizontal progression)
+    const loadoutPanel = createEl('section', 'europe-tabpanel');
+    this.loadoutHeaderEl = createEl('div', 'court-callout is-neutral');
+    const rigLabel = createEl('div', 'hud-micro-label', `Active Ship Rigs (Equip up to ${MAX_EQUIPPED_RIGS})`);
+    this.rigListEl = createEl('div', 'pack-grid');
+    const specLabel = createEl('div', 'hud-micro-label', 'Specialist Crew Roster');
+    this.specialistListEl = createEl('div', 'pack-grid');
+    loadoutPanel.append(
+      this.loadoutHeaderEl,
+      rigLabel,
+      this.rigListEl,
+      specLabel,
+      this.specialistListEl,
+    );
+    this.panels.set('loadout', loadoutPanel);
 
     // Tab 2: Ticket Office
     const travelPanel = createEl('section', 'europe-tabpanel');
@@ -276,7 +320,7 @@ export class PortModal {
     savePanel.append(this.saveMetaEl, saveActions, this.fileInput);
     this.panels.set('save', savePanel);
 
-    body.append(this.bannerEl, tradePanel, travelPanel, dossierPanel, savePanel);
+    body.append(this.bannerEl, tradePanel, loadoutPanel, travelPanel, dossierPanel, savePanel);
 
     const ruleBottom = createEl('div', 'hud-brass-rule');
     const footer = createEl('div', 'modal-footer');
@@ -329,13 +373,19 @@ export class PortModal {
       rumorGraph,
     } = state;
 
+    const loadoutTabBtn = this.tabButtons.get('loadout');
+    if (loadoutTabBtn) loadoutTabBtn.hidden = !isBeforeIce;
     const dossierTabBtn = this.tabButtons.get('dossier');
     if (dossierTabBtn) dossierTabBtn.hidden = !isBeforeIce;
-    if (!isBeforeIce && this.activeTab === 'dossier') {
+    if (!isBeforeIce && (this.activeTab === 'dossier' || this.activeTab === 'loadout')) {
       this.activeTab = 'trade';
       this.syncTabs();
     }
     this.tradeWaitBtn.hidden = !isBeforeIce || !this.callbacks.onWaitMonth;
+    const costMult = isBeforeIce ? getPortCostMultiplier(beforeIceStatus, hub?.id) : 1;
+    const foodCost = Math.max(1, Math.round(25 * costMult));
+    this.foodBtn.textContent = `Buy Provisions (+10 wks · ${foodCost}g)`;
+    this.foodBtn.disabled = inventory.gold < foodCost;
 
     this.innBtn.hidden = !hub;
     this.innBtn.disabled = !hub || inventory.gold < 15;
@@ -370,13 +420,18 @@ export class PortModal {
     if (isBeforeIce && beforeIceStatus && this.callbacks.onSubmitEvidence) {
       const isLondon = Boolean(hub && hub.id === 'port-london');
       const specCount = inventory.items.filter((i) => i.tags.includes('specimen')).length;
+      const hasFixer = hasHiredSpecialist(beforeIceStatus, 'fixer');
+      const auctionUnit = hasFixer ? Math.round(AUCTION_SPECIMEN_GOLD * 1.25) : AUCTION_SPECIMEN_GOLD;
       const canPresent =
         isLondon && (beforeIceStatus.keystoneRecovered || beforeIceStatus.tabletsDecoded >= 5);
 
+      const actionWrap = createEl('div', 'europe-home-actions');
       const archiveBtn = createEl(
         'button',
         'hud-btn hud-btn--accent',
-        specCount > 0 ? `Archive ${specCount} Specimen(s) & Claim Grant` : 'Check Research Grant',
+        specCount > 0
+          ? `Donate ${specCount} (+£${specCount * DONATE_SPECIMEN_GOLD}, +${specCount * DONATE_SPECIMEN_CRED} Cred)`
+          : 'Check Research Grant',
       );
       archiveBtn.type = 'button';
       archiveBtn.disabled = !hub;
@@ -385,12 +440,29 @@ export class PortModal {
         this.banner = { message: res.message, kind: res.ok ? 'success' : 'error' };
         this.refresh();
       });
+      actionWrap.appendChild(archiveBtn);
+
+      if (specCount > 0 && this.callbacks.onAuctionSpecimens) {
+        const auctionBtn = createEl(
+          'button',
+          'hud-btn',
+          `Auction ${specCount} (+£${specCount * auctionUnit}, 0 Cred)`,
+        );
+        auctionBtn.type = 'button';
+        auctionBtn.disabled = !hub;
+        auctionBtn.addEventListener('click', () => {
+          const res = this.callbacks.onAuctionSpecimens!();
+          this.banner = { message: res.message, kind: res.ok ? 'success' : 'error' };
+          this.refresh();
+        });
+        actionWrap.appendChild(auctionBtn);
+      }
 
       const nodes: HTMLElement[] = [
         createEl(
           'span',
           'hud-micro-label',
-          `World Congress · ${beforeIceStatus.tabletsDecoded}/${beforeIceStatus.totalTablets} Star-Tablets`,
+          `World Congress · Annual Grant Tier ${beforeIceStatus.grantLevel} (£${getAnnualGrantAmount(beforeIceStatus.grantLevel)}/yr) · ${beforeIceStatus.tabletsDecoded}/${beforeIceStatus.totalTablets} Star-Tablets`,
         ),
         createEl(
           'span',
@@ -398,10 +470,10 @@ export class PortModal {
           beforeIceStatus.keystoneRecovered
             ? 'Precessional Keystone recovered! Return to London Quay to present your final dossier.'
             : beforeIceStatus.triangulated
-              ? `Prime Sanctuary triangulated at (${beforeIceStatus.sanctuaryX}, ${beforeIceStatus.sanctuaryY}).`
-              : `Credibility ${beforeIceStatus.credibility}% · Grant Tier ${beforeIceStatus.grantLevel}. Archive specimens to boost grants and unlock Tier-2 gear.`,
+              ? `Prime Sanctuary triangulated at (${beforeIceStatus.sanctuaryX}, ${beforeIceStatus.sanctuaryY}). Next: ${getNextBeforeIceMilestone(beforeIceStatus)}`
+              : `Credibility ${beforeIceStatus.credibility}% · Next: ${getNextBeforeIceMilestone(beforeIceStatus)}`,
         ),
-        archiveBtn,
+        actionWrap,
       ];
 
       if (canPresent) {
@@ -508,6 +580,167 @@ export class PortModal {
       catFrag.appendChild(row);
     }
     this.catalogListEl.replaceChildren(catFrag);
+
+    // Refit & Crew (Episode III Phase B)
+    if (isBeforeIce && beforeIceStatus) {
+      const hull = beforeIceStatus.hull ?? 100;
+      const maxHull = beforeIceStatus.maxHull ?? 100;
+      const missingHull = Math.max(0, maxHull - hull);
+      const chartered = isBaseChartered(beforeIceStatus, hub?.id);
+      const repairCost =
+        missingHull > 0
+          ? Math.max(1, Math.round(missingHull * HULL_REPAIR_COST_PER_PT * costMult))
+          : 0;
+      const charterCost = Math.round(
+        FORWARD_BASE_CHARTER_COST * getPortCostMultiplier(beforeIceStatus, null),
+      );
+      const equippedCount = beforeIceStatus.equippedRigs?.length ?? 0;
+      const maxSpecs = getMaxSpecialistSlots(beforeIceStatus.credibility);
+      const hiredCount = beforeIceStatus.hiredSpecialists?.length ?? 0;
+
+      const hdrActions = createEl('div', 'europe-home-actions');
+      if (hub && !chartered && this.callbacks.onCharterBase) {
+        const charterBtn = createEl(
+          'button',
+          'hud-btn hud-btn--accent',
+          `Charter Forward Base (£${charterCost})`,
+        );
+        charterBtn.type = 'button';
+        charterBtn.disabled = inventory.gold < charterCost;
+        charterBtn.addEventListener('click', () => {
+          const res = this.callbacks.onCharterBase!();
+          this.banner = { message: res.message, kind: res.ok ? 'success' : 'error' };
+          this.refresh();
+        });
+        hdrActions.appendChild(charterBtn);
+      }
+      if (hub && chartered && this.callbacks.onRepairHull) {
+        const repairBtn = createEl(
+          'button',
+          'hud-btn',
+          missingHull > 0 ? `Drydock Repair (+${missingHull} · £${repairCost})` : 'Hull 100%',
+        );
+        repairBtn.type = 'button';
+        repairBtn.disabled = missingHull === 0 || inventory.gold < repairCost;
+        repairBtn.addEventListener('click', () => {
+          const res = this.callbacks.onRepairHull!();
+          this.banner = { message: res.message, kind: res.ok ? 'success' : 'error' };
+          this.refresh();
+        });
+        hdrActions.appendChild(repairBtn);
+      }
+
+      this.loadoutHeaderEl.className = chartered
+        ? 'court-callout is-peaceful'
+        : 'court-callout is-neutral';
+      this.loadoutHeaderEl.replaceChildren(
+        createEl(
+          'span',
+          'hud-micro-label',
+          `Hull ${hull}/${maxHull} · Rigs ${equippedCount}/${MAX_EQUIPPED_RIGS} · Crew ${hiredCount}/${maxSpecs} · ${chartered ? 'Chartered Base' : 'Unchartered Port'}`,
+        ),
+        createEl(
+          'span',
+          'court-callout-text',
+          `Next unlock: ${getNextBeforeIceMilestone(beforeIceStatus)}`,
+        ),
+        hdrActions,
+      );
+
+      // Ship Rigs
+      const rigFrag = document.createDocumentFragment();
+      for (const rig of SHIP_RIG_CATALOG) {
+        const owned = Boolean(beforeIceStatus.ownedRigs?.includes(rig.id));
+        const fitted = Boolean(beforeIceStatus.equippedRigs?.includes(rig.id));
+        const lockedByCred = !owned && beforeIceStatus.credibility < rig.minCredibility;
+        const rigCost = Math.round(rig.costGold * costMult);
+        const row = createEl('div', 'pack-item-row');
+        const info = createEl('div', 'pack-item-info');
+        info.append(
+          createEl(
+            'span',
+            'pack-item-name',
+            `${rig.name}${fitted ? ' · [FITTED]' : owned ? ' · [STOWED]' : ''}`,
+          ),
+          createEl(
+            'span',
+            'pack-item-meta hud-mono',
+            lockedByCred
+              ? `Requires ${rig.minCredibility}% Cred · ${rig.summary}`
+              : owned
+                ? rig.summary
+                : `£${rigCost} · ${rig.summary}`,
+          ),
+        );
+        const btn = createEl(
+          'button',
+          fitted ? 'hud-btn' : 'hud-btn hud-btn--accent',
+          fitted
+            ? 'Stow'
+            : owned
+              ? 'Fit'
+              : lockedByCred
+                ? `Locked (${rig.minCredibility}%)`
+                : `Buy (£${rigCost})`,
+        );
+        btn.type = 'button';
+        btn.disabled =
+          !hub ||
+          !chartered ||
+          (!owned && (lockedByCred || inventory.gold < rigCost)) ||
+          (owned && !fitted && equippedCount >= MAX_EQUIPPED_RIGS);
+        btn.addEventListener('click', () => {
+          const res = this.callbacks.onToggleRig?.(rig.id);
+          if (!res) return;
+          this.banner = { message: res.message, kind: res.ok ? 'success' : 'error' };
+          this.refresh();
+        });
+        row.append(info, btn);
+        rigFrag.appendChild(row);
+      }
+      this.rigListEl.replaceChildren(rigFrag);
+
+      // Specialist Crew
+      const specFrag = document.createDocumentFragment();
+      for (const spec of SPECIALIST_CATALOG) {
+        const hired = Boolean(beforeIceStatus.hiredSpecialists?.includes(spec.id));
+        const lockedByCred = !hired && beforeIceStatus.credibility < spec.minCredibility;
+        const specCost = Math.round(spec.costGold * costMult);
+        const row = createEl('div', 'pack-item-row');
+        const info = createEl('div', 'pack-item-info');
+        info.append(
+          createEl('span', 'pack-item-name', `${spec.name}${hired ? ' · [HIRED]' : ''}`),
+          createEl(
+            'span',
+            'pack-item-meta hud-mono',
+            lockedByCred
+              ? `Requires ${spec.minCredibility}% Cred · ${spec.summary}`
+              : hired
+                ? spec.summary
+                : `£${specCost} · ${spec.summary}`,
+          ),
+        );
+        const btn = createEl(
+          'button',
+          hired ? 'hud-btn' : 'hud-btn hud-btn--accent',
+          hired ? 'Dismiss' : lockedByCred ? `Locked (${spec.minCredibility}%)` : `Hire (£${specCost})`,
+        );
+        btn.type = 'button';
+        btn.disabled =
+          !hub ||
+          !chartered ||
+          (!hired && (lockedByCred || inventory.gold < specCost || hiredCount >= maxSpecs));
+        btn.addEventListener('click', () => {
+          const res = this.callbacks.onToggleSpecialist?.(spec.id);
+          if (!res) return;
+          this.banner = { message: res.message, kind: res.ok ? 'success' : 'error' };
+          this.refresh();
+        });
+        row.append(info, btn);
+        specFrag.appendChild(row);
+      }
+      this.specialistListEl.replaceChildren(specFrag);
+    }
 
     // Ticket Office routes
     const routeFrag = document.createDocumentFragment();

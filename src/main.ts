@@ -12,11 +12,19 @@ import {
   proposeItemOffer,
 } from './engine/sim/barterItems.ts';
 import {
-  attemptExcavateMegalith,
+  auctionSpecimensAtPort,
   buildBeforeIceRumorGraph,
+  buyOrToggleShipRig,
+  charterForwardBase,
   createInitialBeforeIceStatus,
+  disburseAnnualGrant,
   getCelestialSeasonLabel,
+  getPortCostMultiplier,
+  hasEquippedRig,
+  hireOrDismissSpecialist,
+  normalizeBeforeIceStatus,
   recalcBeforeIceStatus,
+  repairHullAtPort,
   submitEvidenceAtCongress,
 } from './engine/sim/beforeIce.ts';
 import { buildOrFindCacheHut, retrieveItemFromCacheHut, stashItemInCacheHut } from './engine/sim/cacheHut.ts';
@@ -25,8 +33,22 @@ import { SimulationClock } from './engine/sim/clock.ts';
 import { ExpeditionController } from './engine/sim/expedition.ts';
 import { executeFastTravel, getFastTravelRoutes } from './engine/sim/fastTravel.ts';
 import { ClueJournal } from './engine/sim/journal.ts';
+import {
+  createFieldPullSession,
+  extractFieldPull,
+  fireSonarPulse,
+  getSonarCooldownSec,
+  pushFieldPullLayer,
+  stepSonarPulses,
+  type FieldPullSession,
+  type FieldPullTarget,
+  type SonarBearingHint,
+  type SonarEcho,
+  type SonarPulseState,
+} from './engine/sim/fieldOps.ts';
 import { createInitialExplorerHealth } from './engine/sim/livingstoneHealth.ts';
 import { buildRumorGraph, countDiscoveredRumors, querySettlementRumor } from './engine/sim/rumorGraph.ts';
+import { TipsController, type TipId } from './engine/sim/tips.ts';
 import {
   PUB_SAVE_KEY,
   applySaveSnapshot,
@@ -46,6 +68,7 @@ import {
 } from './engine/sim/villageScene.ts';
 import {
   CultureId,
+  FogLevel,
   TerrainId,
   type ActiveSceneMode,
   type BeforeIceStatus,
@@ -63,15 +86,19 @@ import {
 import { EncounterModal } from './engine/ui/encounterModal.ts';
 import { EuropeModal, type EuropeTab } from './engine/ui/europeModal.ts';
 import { ExpeditionEndModal } from './engine/ui/expeditionEndModal.ts';
+import { FieldPullBar } from './engine/ui/fieldPullBar.ts';
 import { HudController } from './engine/ui/hud.ts';
 import { InputController } from './engine/ui/input.ts';
+import { MapTooltip, type MapTooltipKind } from './engine/ui/mapTooltip.ts';
 import { PackModal } from './engine/ui/packModal.ts';
 import { PortModal } from './engine/ui/portModal.ts';
 import { ReturnModal } from './engine/ui/returnModal.ts';
+import { TipsBanner } from './engine/ui/tipsBanner.ts';
 import { TitleScreen } from './engine/ui/titleScreen.ts';
 import { TransferModal } from './engine/ui/transferModal.ts';
 import { VillageBar } from './engine/ui/villageBar.ts';
 import { WaterfrontBar } from './engine/ui/waterfrontBar.ts';
+import { WorldCalloutOverlay } from './engine/ui/worldCallouts.ts';
 import { WorldMap } from './engine/world/worldMap.ts';
 import {
   BEFORE_ICE_SHOP_CATALOG,
@@ -148,6 +175,48 @@ async function bootstrap(): Promise<void> {
   let rumorGraph: RumorNode[] = [];
   let livingstoneStatus: LivingstoneExpeditionStatus | null = null;
   let beforeIceStatus: BeforeIceStatus | null = null;
+  const sonarPulses: SonarPulseState[] = [];
+  const sonarEchoes: SonarEcho[] = [];
+  let sonarBearingHint: SonarBearingHint | null = null;
+  let sonarCooldown = 0;
+  let nextSonarPulseId = 1;
+  let fieldPullSession: FieldPullSession | null = null;
+  let fieldPullTarget: FieldPullTarget | null = null;
+  const fieldOpsRng = new SeededRng('orbis-field-ops-1920');
+  const worldCallouts = new WorldCalloutOverlay(hudHost);
+  const mapTooltip = new MapTooltip(hudHost);
+  const tips = new TipsController();
+  const tipsBanner = new TipsBanner(hudHost, {
+    onDismiss: () => {
+      tips.dismiss();
+    },
+    onDisableTips: () => {
+      tips.setEnabled(false);
+      syncHud();
+    },
+  });
+  const maybeShowTip = (id: TipId): void => {
+    if (expedition.isDemoMode() || titleScreen.isOpen() || expeditionEndModal.isOpen()) return;
+    const tip = tips.trigger(id, activeEpisodeId);
+    if (tip) {
+      tipsBanner.show(tip);
+    }
+  };
+  let lastExpeditionMode: 'ship' | 'land' | 'canoe' = 'ship';
+  let fieldPullBar!: FieldPullBar;
+  const clearFieldOpsState = (): void => {
+    sonarPulses.length = 0;
+    sonarEchoes.length = 0;
+    sonarBearingHint = null;
+    sonarCooldown = 0;
+    fieldPullSession = null;
+    fieldPullTarget = null;
+    fieldPullBar?.close();
+    worldCallouts.clear();
+    mapTooltip.hide();
+    tipsBanner.hide();
+    renderer.syncSonarOverlay(sonarPulses, sonarEchoes, null);
+  };
   let cachedHasPubSave = false;
   let cachedSaveEpisode: EpisodeId | null = null;
   const refreshCachedPubSave = (epId: EpisodeId = activeEpisodeId): boolean => {
@@ -275,6 +344,9 @@ async function bootstrap(): Promise<void> {
     if (next !== 'europe') {
       waterfrontBar?.close();
     }
+    if (next !== 'overworld') {
+      mapTooltip?.hide();
+    }
     syncMusicMode();
   };
 
@@ -289,6 +361,10 @@ async function bootstrap(): Promise<void> {
   };
 
   const pauseForModal = (): void => {
+    mapTooltip.hide();
+    if (fieldPullBar?.isOpen()) {
+      handleExtractFieldPull();
+    }
     if (!isAnyModalOpen() && sceneMode === 'overworld') {
       wasPausedBeforeModal = clock.getState().paused;
     }
@@ -316,13 +392,44 @@ async function bootstrap(): Promise<void> {
 
   const syncBeforeIceStatus = (): void => {
     if (activeEpisodeId !== 'before-the-ice' || !beforeIceStatus) return;
+    normalizeBeforeIceStatus(beforeIceStatus);
     recalcBeforeIceStatus(beforeIceStatus, world, expedition.inventory);
+    expedition.setAllowPolarWaters(hasEquippedRig(beforeIceStatus, 'reinforced_ice_bow'));
     beforeIceStatus.expired =
       !expedition.state.alive && clock.getState().year > activeDef.endYear;
   };
 
+  const maybePayAnnualGrant = (): void => {
+    if (activeEpisodeId !== 'before-the-ice' || !beforeIceStatus) return;
+    const payout = disburseAnnualGrant(
+      beforeIceStatus,
+      expedition.inventory,
+      clock.getState().year,
+    );
+    if (!payout.paid) return;
+    expedition.state.inventory = expedition.inventory.getState();
+    audio.playTrade();
+    if (sceneMode === 'overworld') {
+      worldCallouts.spawn(
+        expedition.state.x,
+        1.9,
+        expedition.state.y,
+        `+£${payout.amount} GRANT`,
+        'gold',
+      );
+    }
+    journal.addEntry({
+      dateLabel: clock.getDateLabel(),
+      category: 'diary',
+      title: 'ANNUAL CONGRESS GRANT',
+      detail: payout.message,
+    });
+    hud.showToast('ANNUAL GRANT RECEIVED', payout.message, 'discovery');
+  };
+
   const closeOverlaysForEndModal = (): void => {
     if (activeVillage) closeVillageScene(false);
+    clearFieldOpsState();
     portModal.close();
     packModal.close();
     transferModal.close();
@@ -446,57 +553,266 @@ async function bootstrap(): Promise<void> {
     return { ok: true, message: msg };
   };
 
-  const handleExcavateMegalith = (): void => {
+  const handleSonarPulse = (): void => {
     if (activeEpisodeId !== 'before-the-ice' || !beforeIceStatus) return;
-    const sites = world.data.megalithSites ?? [];
-    let nearest = null;
-    let bestDist = 2.4;
-    for (const s of sites) {
-      const d = world.distanceTiles(expedition.state.x, expedition.state.y, s.x, s.y);
-      if (d <= bestDist) {
-        nearest = s;
-        bestDist = d;
-      }
+    if (sceneMode !== 'overworld' || titleScreen.isOpen() || expeditionEndModal.isOpen()) return;
+    if (isAnyModalOpen()) return;
+    if (sonarCooldown > 0) return;
+
+    const isSea = expedition.state.mode === 'ship';
+    const { pulse, bearingHint } = fireSonarPulse(
+      world,
+      expedition.state.x,
+      expedition.state.y,
+      isSea,
+      expedition.inventory,
+      nextSonarPulseId++,
+      beforeIceStatus,
+    );
+    sonarPulses.push(pulse);
+    sonarCooldown = getSonarCooldownSec(beforeIceStatus);
+    if (bearingHint) {
+      sonarBearingHint = bearingHint;
     }
-    if (!nearest) {
-      audio.playHazard();
-      hud.showToast('NO MEGALITH NEARBY', 'Approach a megalithic site or submerged shelf to excavate.', 'hazard');
+    audio.playSonarPing();
+    const label = isSea ? `SONAR ${pulse.maxRadius}t` : `SURVEY ${pulse.maxRadius}t`;
+    worldCallouts.spawn(expedition.state.x, 1.4, expedition.state.y, label, 'echo');
+    if (pulse.pendingEchoes.length === 0 && bearingHint) {
+      hud.showToast(
+        'FAINT RESONANCE',
+        `Follow the golden chevron toward ${bearingHint.label}.`,
+        'discovery',
+      );
+    }
+  };
+
+  const getFieldPullCoords = (target: FieldPullTarget): { x: number; y: number } =>
+    target.kind === 'quarry'
+      ? { x: target.mine.x, y: target.mine.y }
+      : { x: target.site.x, y: target.site.y };
+
+  const handleExtractFieldPull = (): void => {
+    if (!fieldPullSession || !fieldPullTarget || !beforeIceStatus) {
+      fieldPullSession = null;
+      fieldPullTarget = null;
+      fieldPullBar.close();
       return;
     }
-    const res = attemptExcavateMegalith(
-      nearest,
+    if (fieldPullSession.active && !fieldPullSession.collapsed && fieldPullSession.currentLayer > 0) {
+      const res = extractFieldPull(
+        fieldPullSession,
+        fieldPullTarget,
+        expedition.inventory,
+        beforeIceStatus,
+        world,
+      );
+      expedition.state.inventory = expedition.inventory.getState();
+      audio.playFieldBankSuccess();
+      if (res.goldGained > 0) {
+        worldCallouts.spawn(expedition.state.x, 1.5, expedition.state.y, `+£${res.goldGained}`, 'gold');
+      }
+      if (res.credibilityGained > 0) {
+        worldCallouts.spawn(expedition.state.x, 2.0, expedition.state.y, `+${res.credibilityGained} Cred`, 'cred');
+      }
+      renderer.refreshStructures();
+      const tc = getFieldPullCoords(fieldPullTarget);
+      journal.addEntry({
+        dateLabel: clock.getDateLabel(),
+        category: 'discovery',
+        title: fieldPullSession.siteName.toUpperCase(),
+        detail: res.summary,
+        x: tc.x,
+        y: tc.y,
+      });
+      hud.showToast('SURVEY BANKED', res.summary, 'discovery');
+    }
+    fieldPullSession = null;
+    fieldPullTarget = null;
+    fieldPullBar.close();
+    syncHud();
+  };
+
+  const handlePushFieldPull = (): void => {
+    if (!fieldPullSession || !fieldPullTarget || !beforeIceStatus) return;
+    const res = pushFieldPullLayer(
+      fieldPullSession,
+      fieldOpsRng,
+      fieldPullTarget,
       expedition.inventory,
       clock.getState(),
       beforeIceStatus,
       world,
     );
     expedition.state.inventory = expedition.inventory.getState();
-    if (res.ok) {
-      audio.playSolsticeChord();
-      if (res.triangulatedNow) {
-        audio.playCourtFanfare(true, false);
-      }
-      renderer.updateDirtyChunks(world.consumeDirtyChunks());
-      renderer.refreshMegaliths(beforeIceStatus.triangulated);
-      renderer.refreshStructures();
-      journal.addEntry({
-        dateLabel: clock.getDateLabel(),
-        category: 'discovery',
-        title: nearest.name,
-        detail: res.message,
-        x: nearest.x,
-        y: nearest.y,
-      });
-      hud.showToast(
-        res.triangulatedNow ? 'PRIME SANCTUARY TRIANGULATED!' : nearest.tabletName.toUpperCase(),
-        res.message,
-        'discovery',
-      );
-    } else {
+
+    if (res.collapsed) {
       audio.playHazard();
-      hud.showToast('CANNOT EXCAVATE', res.message, 'hazard');
+      renderer.triggerHazardPulse();
+      if (expedition.state.health && res.hpPenalty) {
+        expedition.state.health.hp = Math.max(0, expedition.state.health.hp - res.hpPenalty);
+      }
+      if (res.hullPenalty && beforeIceStatus) {
+        normalizeBeforeIceStatus(beforeIceStatus);
+        beforeIceStatus.hull = Math.max(0, (beforeIceStatus.hull ?? 100) - res.hullPenalty);
+      }
+      if (res.foodPenalty) {
+        expedition.inventory.spendFood(res.foodPenalty);
+        expedition.state.inventory = expedition.inventory.getState();
+      }
+      worldCallouts.spawn(
+        expedition.state.x,
+        1.6,
+        expedition.state.y,
+        res.hullPenalty ? `-${res.hpPenalty ?? 18} HP / -${res.hullPenalty} Hull` : `-${res.hpPenalty ?? 18} HP`,
+        'hazard',
+      );
+      hud.showToast(res.headline, res.detail, 'hazard');
+      fieldPullBar.render(fieldPullSession, res.detail);
+      if (
+        (expedition.state.health && expedition.state.health.hp <= 0) ||
+        (beforeIceStatus && (beforeIceStatus.hull ?? 100) <= 0)
+      ) {
+        clearFieldOpsState();
+        openBeforeIceEnd(
+          'lost',
+          'EXPEDITION LOST',
+          (beforeIceStatus?.hull ?? 100) <= 0
+            ? 'The vessel hull gave out during a deep submerged breach.'
+            : 'A catastrophic excavation collapse brought the survey to an end.',
+        );
+        return;
+      }
+      syncHud();
+      return;
     }
-    syncHud();
+
+    if (res.lockedLayer3) {
+      audio.playHazard();
+      fieldPullBar.render(fieldPullSession, res.detail);
+      hud.showToast(res.headline, res.detail, 'hazard');
+      return;
+    }
+
+    if (res.ok) {
+      if (res.decodedTablet) {
+        audio.playSolsticeChord();
+        if (beforeIceStatus.triangulated) {
+          audio.playCourtFanfare(true, false);
+        }
+        renderer.updateDirtyChunks(world.consumeDirtyChunks());
+        renderer.refreshMegaliths(beforeIceStatus.triangulated);
+        renderer.refreshStructures();
+        worldCallouts.spawn(
+          expedition.state.x,
+          1.9,
+          expedition.state.y,
+          '★ TABLET DECODED!',
+          'discovery',
+        );
+        const tc = getFieldPullCoords(fieldPullTarget);
+        journal.addEntry({
+          dateLabel: clock.getDateLabel(),
+          category: 'discovery',
+          title: fieldPullSession.siteName.toUpperCase(),
+          detail: res.detail,
+          x: tc.x,
+          y: tc.y,
+        });
+        hud.showToast(res.headline, res.detail, 'discovery');
+        fieldPullSession = null;
+        fieldPullTarget = null;
+        fieldPullBar.close();
+        syncHud();
+        return;
+      } else if (fieldPullSession.currentLayer === 3) {
+        if (res.goldAdded && res.goldAdded > 0) {
+          worldCallouts.spawn(expedition.state.x, 1.5, expedition.state.y, `+£${res.goldAdded}`, 'gold');
+        }
+        if (res.credAdded && res.credAdded > 0) {
+          worldCallouts.spawn(expedition.state.x, 2.0, expedition.state.y, `+${res.credAdded} Cred`, 'cred');
+        }
+        // Auto-bank & close after clearing Layer 3 so it takes 3 X presses total
+        handleExtractFieldPull();
+        return;
+      } else {
+        audio.playFieldPullTension(fieldPullSession.currentLayer as 1 | 2 | 3, fieldPullSession.hazard);
+        if (res.goldAdded && res.goldAdded > 0) {
+          worldCallouts.spawn(expedition.state.x, 1.5, expedition.state.y, `+£${res.goldAdded}`, 'gold');
+        }
+        if (res.credAdded && res.credAdded > 0) {
+          worldCallouts.spawn(expedition.state.x, 2.0, expedition.state.y, `+${res.credAdded} Cred`, 'cred');
+        }
+      }
+      fieldPullBar.render(fieldPullSession, res.detail);
+      syncHud();
+    }
+  };
+
+  fieldPullBar = new FieldPullBar(hudHost, {
+    onPushDeeper: handlePushFieldPull,
+    onExtract: handleExtractFieldPull,
+  });
+
+  const handleExcavateMegalith = (): void => {
+    if (activeEpisodeId !== 'before-the-ice' || !beforeIceStatus) return;
+    if (fieldPullSession && fieldPullBar.isOpen()) {
+      if (fieldPullSession.active && !fieldPullSession.collapsed && fieldPullSession.currentLayer < 3) {
+        handlePushFieldPull();
+      } else {
+        handleExtractFieldPull();
+      }
+      return;
+    }
+
+    const megSites = world.data.megalithSites ?? [];
+    let bestMeg = null;
+    let bestMegDist = 2.6;
+    for (const s of megSites) {
+      if (s.decoded) continue;
+      const d = world.distanceTiles(expedition.state.x, expedition.state.y, s.x, s.y);
+      if (d <= bestMegDist) {
+        bestMeg = s;
+        bestMegDist = d;
+      }
+    }
+
+    let target: FieldPullTarget | null = null;
+    if (bestMeg) {
+      target = { kind: 'megalith', site: bestMeg };
+    } else {
+      const nearbySite = expedition.findNearbyFieldSite(2.4);
+      if (nearbySite) {
+        target = { kind: 'field_site', site: nearbySite };
+      } else {
+        const nearbyQuarry = expedition.findNearbyQuarry(2.4);
+        if (nearbyQuarry) {
+          target = { kind: 'quarry', mine: nearbyQuarry };
+        }
+      }
+    }
+
+    if (!target) {
+      audio.playHazard();
+      hud.showToast(
+        'NO SITE NEARBY',
+        'Pulse (Q) to locate megalithic sites or field anomalies, then approach to survey.',
+        'hazard',
+      );
+      return;
+    }
+
+    fieldPullTarget = target;
+    fieldPullSession = createFieldPullSession(
+      target,
+      expedition.inventory,
+      clock.getState(),
+      beforeIceStatus,
+    );
+    audio.playCompassTick();
+    fieldPullBar.open(fieldPullSession);
+    maybeShowTip('ep3_field_pull');
+    // Pull Layer 1 immediately on first X press (cuts total presses from 5 to 3)
+    handlePushFieldPull();
   };
 
   const getNearbyCacheHut = (): Structure | null =>
@@ -587,6 +903,7 @@ async function bootstrap(): Promise<void> {
       ...snap,
       sceneMode,
       musicMuted: audio.isMusicMuted(),
+      tipsEnabled: tips.isEnabled(),
     });
   };
 
@@ -674,6 +991,7 @@ async function bootstrap(): Promise<void> {
   const openTitleMenu = (): void => {
     if (loadingEpisode) return;
     if (activeVillage) closeVillageScene(false);
+    clearFieldOpsState();
     transferModal.close();
     returnModal.close();
     encounterModal.close();
@@ -716,6 +1034,8 @@ async function bootstrap(): Promise<void> {
     demoMode: boolean,
   ): Promise<void> => {
     activeEpisodeId = episodeId;
+    clearFieldOpsState();
+    tips.configureForDifficulty(difficulty);
     fogEnabled = true;
     wasPausedBeforeModal = false;
     refreshCachedPubSave(episodeId);
@@ -782,13 +1102,18 @@ async function bootstrap(): Promise<void> {
       if (demoMode) {
         expedition.setDemoMode(true);
         hud.showToast('OBSERVER (DEMO)', 'Automated 1920 global survey engaged.', 'discovery');
+      } else if (startHub) {
+        audio.playSaveChime();
+        enterColonialPort(startHub);
+        maybeShowTip('first_port_town');
       } else {
         audio.playSaveChime();
         hud.showToast(
           'EPISODE III: BEFORE THE ICE',
-          'London Quay (1920) — Press G for −120m Lens, X to Excavate, I for Pack, P for Congress.',
+          'London Quay (1920) — Press Q to Pulse, G for −120m Lens, X to Survey, I for Pack, P for Port.',
           'discovery',
         );
+        maybeShowTip('ep3_sonar_pulse');
       }
       syncHud();
       return;
@@ -860,13 +1185,18 @@ async function bootstrap(): Promise<void> {
       if (demoMode) {
         expedition.setDemoMode(true);
         hud.showToast('OBSERVER (DEMO)', 'Automated interior trek engaged.', 'discovery');
+      } else if (startHub) {
+        audio.playSaveChime();
+        enterColonialPort(startHub);
+        maybeShowTip('first_port_town');
       } else {
         audio.playSaveChime();
         hud.showToast(
           'EPISODE II: LIVINGSTONE',
-          `${startHub ? startHub.label : 'Coastal Port'} — Press I for Pack, B for Bearings, P for Port.`,
+          'Coastal Port — Press I for Pack, B for Bearings, P for Port.',
           'discovery',
         );
+        maybeShowTip('ep2_pack_and_bearings');
       }
       syncHud();
       return;
@@ -1146,6 +1476,7 @@ async function bootstrap(): Promise<void> {
 
       // Close active overlays against the outgoing episode before mutating globals
       if (activeVillage) closeVillageScene(false);
+      clearFieldOpsState();
       waterfrontBar.close();
       portModal.close();
       packModal.close();
@@ -1162,6 +1493,7 @@ async function bootstrap(): Promise<void> {
 
       world = nextWorld;
       campaign.setState(nextCampaign.getState());
+      tips.configureForDifficulty(nextCampaign.getState().difficulty);
       journal.clear();
       const restoredEntries = nextJournal.getEntries();
       for (let i = restoredEntries.length - 1; i >= 0; i--) {
@@ -1183,9 +1515,10 @@ async function bootstrap(): Promise<void> {
       if (targetEpisodeId === 'before-the-ice') {
         livingstoneStatus = null;
         beforeIceStatus = snapshot.beforeIceMeta
-          ? { ...snapshot.beforeIceMeta }
+          ? normalizeBeforeIceStatus({ ...snapshot.beforeIceMeta })
           : createInitialBeforeIceStatus(world, BEFORE_THE_ICE_DEF.endYear);
         recalcBeforeIceStatus(beforeIceStatus, world, expedition.inventory);
+        expedition.setAllowPolarWaters(hasEquippedRig(beforeIceStatus, 'reinforced_ice_bow'));
       } else if (targetEpisodeId === 'livingstone') {
         beforeIceStatus = null;
         const rc = countDiscoveredRumors(rumorGraph);
@@ -1294,6 +1627,9 @@ async function bootstrap(): Promise<void> {
       expedition.setDemoMode(false);
     }
     audio.playVillageEnter(st.cultureCode);
+    if (!fromObserver) {
+      maybeShowTip('first_village');
+    }
 
     const rng = new SeededRng(`village-${st.settlementId}-${villageRngSeq++}`);
     activeVillage = new VillageSceneController(session, activeDef, rng, {
@@ -1570,6 +1906,14 @@ async function bootstrap(): Promise<void> {
       audio.playUiClick();
       syncHud();
     },
+    onToggleTips: () => {
+      audio.unlock();
+      const next = !tips.isEnabled();
+      tips.setEnabled(next);
+      if (!next) tipsBanner.hide();
+      audio.playUiClick();
+      syncHud();
+    },
     onDiaryEntryClick: (x, y, title) => {
       audio.unlock();
       expedition.setWaypoint(x, y);
@@ -1621,6 +1965,10 @@ async function bootstrap(): Promise<void> {
     onToggleBathymetry: () => {
       audio.unlock();
       handleToggleBathymetry();
+    },
+    onSonarPulse: () => {
+      audio.unlock();
+      handleSonarPulse();
     },
     onExcavateMegalith: () => {
       audio.unlock();
@@ -1772,6 +2120,7 @@ async function bootstrap(): Promise<void> {
             'Press G to toggle the −120 m Glacial Bathymetry Lens!',
             'discovery',
           );
+          maybeShowTip('ep3_bathymetry_lens');
         }
       }
       audio.playTrade();
@@ -1806,10 +2155,96 @@ async function bootstrap(): Promise<void> {
       syncHud();
       return { ok: res.ok, message: res.message, victory: res.victory };
     },
-    onBuyProvisions: () => {
-      if (!expedition.inventory.spendGold(25)) {
+    onAuctionSpecimens: () => {
+      if (activeEpisodeId !== 'before-the-ice' || !beforeIceStatus) {
+        return { ok: false, message: 'Private auction is only active in Episode III.' };
+      }
+      const res = auctionSpecimensAtPort(expedition.inventory, beforeIceStatus);
+      expedition.state.inventory = expedition.inventory.getState();
+      if (res.ok) {
+        audio.playTrade();
+        syncHud();
+      } else {
         audio.playHazard();
-        return { ok: false, error: 'Provisions cost 25g.' };
+      }
+      return { ok: res.ok, message: res.message };
+    },
+    onRepairHull: () => {
+      if (activeEpisodeId !== 'before-the-ice' || !beforeIceStatus) {
+        return { ok: false, message: 'Drydock repairs are only active in Episode III.' };
+      }
+      const hub = getNearbyLivingstoneHub();
+      const res = repairHullAtPort(beforeIceStatus, expedition.inventory, hub?.id);
+      expedition.state.inventory = expedition.inventory.getState();
+      if (res.ok) {
+        audio.playTrade();
+        syncHud();
+      } else {
+        audio.playHazard();
+      }
+      return { ok: res.ok, message: res.message };
+    },
+    onCharterBase: () => {
+      if (activeEpisodeId !== 'before-the-ice' || !beforeIceStatus) {
+        return { ok: false, message: 'Forward bases are only active in Episode III.' };
+      }
+      const hub = getNearbyLivingstoneHub();
+      const res = charterForwardBase(
+        beforeIceStatus,
+        expedition.inventory,
+        hub?.id,
+        hub?.label ?? 'Forward Base',
+      );
+      expedition.state.inventory = expedition.inventory.getState();
+      if (res.ok) {
+        audio.playSaveChime();
+        syncHud();
+      } else {
+        audio.playHazard();
+      }
+      return { ok: res.ok, message: res.message };
+    },
+    onToggleRig: (rigId) => {
+      if (activeEpisodeId !== 'before-the-ice' || !beforeIceStatus) {
+        return { ok: false, message: 'Ship rigs are only active in Episode III.' };
+      }
+      const hub = getNearbyLivingstoneHub();
+      const res = buyOrToggleShipRig(beforeIceStatus, expedition.inventory, rigId, hub?.id);
+      expedition.state.inventory = expedition.inventory.getState();
+      expedition.setAllowPolarWaters(hasEquippedRig(beforeIceStatus, 'reinforced_ice_bow'));
+      if (res.ok) {
+        audio.playTrade();
+        syncHud();
+      } else {
+        audio.playHazard();
+      }
+      return { ok: res.ok, message: res.message };
+    },
+    onToggleSpecialist: (specId) => {
+      if (activeEpisodeId !== 'before-the-ice' || !beforeIceStatus) {
+        return { ok: false, message: 'Specialist crew are only active in Episode III.' };
+      }
+      const hub = getNearbyLivingstoneHub();
+      const res = hireOrDismissSpecialist(beforeIceStatus, expedition.inventory, specId, hub?.id);
+      expedition.state.inventory = expedition.inventory.getState();
+      if (res.ok) {
+        audio.playTrade();
+        syncHud();
+      } else {
+        audio.playHazard();
+      }
+      return { ok: res.ok, message: res.message };
+    },
+    onBuyProvisions: () => {
+      const hub = getNearbyLivingstoneHub();
+      const mult =
+        activeEpisodeId === 'before-the-ice'
+          ? getPortCostMultiplier(beforeIceStatus, hub?.id)
+          : 1;
+      const cost = Math.max(1, Math.round(25 * mult));
+      if (!expedition.inventory.spendGold(cost)) {
+        audio.playHazard();
+        return { ok: false, error: `Provisions cost ${cost}g.` };
       }
       expedition.inventory.addFood(10);
       expedition.state.inventory = expedition.inventory.getState();
@@ -1866,7 +2301,14 @@ async function bootstrap(): Promise<void> {
       return { ok: false, error: res.error ?? res.message };
     },
     onBookPassage: (route) => {
-      const res = executeFastTravel(world, expedition.state, expedition.inventory, clock, route);
+      const hub = getNearbyLivingstoneHub();
+      const mult =
+        activeEpisodeId === 'before-the-ice'
+          ? getPortCostMultiplier(beforeIceStatus, hub?.id)
+          : 1;
+      const effectiveRoute =
+        mult < 1 ? { ...route, fareGold: Math.round(route.fareGold * mult) } : route;
+      const res = executeFastTravel(world, expedition.state, expedition.inventory, clock, effectiveRoute);
       if (!res.ok) {
         audio.playHazard();
         return { ok: false, error: res.error };
@@ -2003,6 +2445,7 @@ async function bootstrap(): Promise<void> {
       `Voyage ${campaign.getState().voyageCount} departs for the New World!`,
       'discovery',
     );
+    maybeShowTip('first_overworld');
     syncHud();
     return { ok: true };
   };
@@ -2034,6 +2477,9 @@ async function bootstrap(): Promise<void> {
           waterfrontBar.close();
           setSceneMode('overworld');
           restorePauseAfterModal();
+          maybeShowTip(
+            activeEpisodeId === 'before-the-ice' ? 'ep3_sonar_pulse' : 'ep2_pack_and_bearings',
+          );
           syncHud();
           return;
         }
@@ -2042,7 +2488,15 @@ async function bootstrap(): Promise<void> {
           return;
         }
         colonialPort.resetAtBuilding(id);
-        portModal.open(id === 'outfit' ? 'trade' : id === 'pub' ? 'travel' : 'save');
+        portModal.open(
+          id === 'outfit'
+            ? 'trade'
+            : id === 'pub'
+              ? 'travel'
+              : activeEpisodeId === 'before-the-ice' && id === 'palace'
+                ? 'dossier'
+                : 'save',
+        );
         syncHud();
         return;
       }
@@ -2055,6 +2509,9 @@ async function bootstrap(): Promise<void> {
         waterfrontBar.close();
         setSceneMode('overworld');
         restorePauseAfterModal();
+        maybeShowTip(
+          activeEpisodeId === 'before-the-ice' ? 'ep3_sonar_pulse' : 'ep2_pack_and_bearings',
+        );
         syncHud();
         return;
       }
@@ -2272,6 +2729,23 @@ async function bootstrap(): Promise<void> {
         hud.showToast('PURCHASE FAILED', res.error ?? 'Could not purchase item.', 'hazard');
       }
       syncVillageBar(s);
+      syncHud();
+    },
+    onBuyVillageFood: () => {
+      audio.unlock();
+      if (!isModernEpisode(activeEpisodeId) || !activeVillage || activeVillage.state.inCombat) return;
+      if (expedition.inventory.raw.gold < 20) {
+        audio.playHazard();
+        hud.showToast('INSUFFICIENT FUNDS', 'Need 20g to buy 8 weeks of provisions.', 'hazard');
+        return;
+      }
+      expedition.inventory.spendGold(20);
+      expedition.inventory.addFood(8);
+      expedition.state.inventory = expedition.inventory.getState();
+      audio.playTrade();
+      worldCallouts.spawn(expedition.state.x, 1.5, expedition.state.y, '+8 wks Food', 'cred');
+      hud.showToast('PROVISIONS BOUGHT', '+8 weeks of food for 20g.', 'discovery');
+      syncVillageBar();
       syncHud();
     },
     onRestAtVillage: () => {
@@ -2725,6 +3199,15 @@ async function bootstrap(): Promise<void> {
   events.on('discovery', (ev) => {
     audio.playDiscovery(ev.payload.kind);
     const pts = ev.payload.points > 0 ? ` (+${ev.payload.points} pts)` : '';
+    if (sceneMode === 'overworld') {
+      worldCallouts.spawn(
+        expedition.state.x,
+        1.7,
+        expedition.state.y,
+        `✦ ${ev.payload.title}`,
+        'discovery',
+      );
+    }
     hud.showToast(ev.payload.title, `${ev.payload.detail}${pts}`, 'discovery');
     syncHud();
   });
@@ -2732,6 +3215,9 @@ async function bootstrap(): Promise<void> {
   events.on('hazard', (ev) => {
     audio.playHazard();
     renderer.triggerHazardPulse();
+    if (sceneMode === 'overworld') {
+      worldCallouts.spawn(expedition.state.x, 1.7, expedition.state.y, '⚠ HAZARD', 'hazard');
+    }
     hud.showToast('EXPEDITION HAZARD', ev.message, 'hazard');
     syncHud();
   });
@@ -2879,6 +3365,7 @@ async function bootstrap(): Promise<void> {
       currentMonth = ev.clock.month;
       renderer.setMonth(currentMonth);
     }
+    maybePayAnnualGrant();
     syncHud();
   });
 
@@ -2971,6 +3458,11 @@ async function bootstrap(): Promise<void> {
       audio.unlock();
       handleToggleBathymetry();
     },
+    onSonarPulse: () => {
+      if (titleScreen.isOpen() || expeditionEndModal.isOpen()) return;
+      audio.unlock();
+      handleSonarPulse();
+    },
     onExcavateMegalith: () => {
       if (titleScreen.isOpen() || expeditionEndModal.isOpen()) return;
       audio.unlock();
@@ -2980,7 +3472,9 @@ async function bootstrap(): Promise<void> {
       if (titleScreen.isOpen()) {
         return;
       }
-      if (packModal.isOpen()) {
+      if (fieldPullBar.isOpen()) {
+        handleExtractFieldPull();
+      } else if (packModal.isOpen()) {
         packModal.close();
         restorePauseAfterModal();
         syncHud();
@@ -3099,6 +3593,111 @@ async function bootstrap(): Promise<void> {
   };
   window.addEventListener('resize', onResize);
 
+  // Throttled 3D overworld hover tooltips for POIs
+  let lastTooltipCheckMs = 0;
+  const onCanvasPointerMove = (e: PointerEvent): void => {
+    if (
+      sceneMode !== 'overworld' ||
+      isAnyModalOpen() ||
+      titleScreen.isOpen() ||
+      expeditionEndModal.isOpen()
+    ) {
+      mapTooltip.hide();
+      return;
+    }
+    const now = performance.now();
+    if (now - lastTooltipCheckMs < 40) return;
+    lastTooltipCheckMs = now;
+
+    const tile = renderer.pickWorldTile(e.clientX, e.clientY);
+    if (!tile) {
+      mapTooltip.hide();
+      return;
+    }
+
+    let best: { dist: number; title: string; sub: string; kind: MapTooltipKind } | null = null;
+    const consider = (
+      tx: number,
+      ty: number,
+      title: string,
+      sub: string,
+      kind: MapTooltipKind,
+      maxDist = 1.8,
+    ): void => {
+      const d = world.distanceTiles(tile.x, tile.y, tx, ty);
+      if (d <= maxDist && (!best || d < best.dist)) {
+        best = { dist: d, title, sub, kind };
+      }
+    };
+    const isVisibleAt = (x: number, y: number, alwaysShow = false): boolean =>
+      alwaysShow || !fogEnabled || world.getFog(Math.floor(x), Math.floor(y)) >= FogLevel.RUMORED;
+
+    for (const st of world.data.structures) {
+      if (st.kind === 'PORT' || st.kind === 'TICKET_OFFICE') {
+        consider(st.x, st.y, st.label, 'Port Hub · Press P to Dock', 'port', 2.0);
+      } else if (isVisibleAt(st.x, st.y)) {
+        consider(st.x, st.y, st.label, st.kind, 'structure', 1.6);
+      }
+    }
+    for (const m of world.data.megalithSites ?? []) {
+      if (isVisibleAt(m.x, m.y, m.discovered || m.decoded)) {
+        consider(
+          m.x,
+          m.y,
+          m.name,
+          m.decoded ? 'Decoded Megalith' : 'Megalithic Site · Press X to Survey',
+          'megalith',
+          2.0,
+        );
+      }
+    }
+    for (const fs of world.data.fieldSites ?? []) {
+      if (!fs.collected && isVisibleAt(fs.x, fs.y, fs.discovered)) {
+        consider(
+          fs.x,
+          fs.y,
+          fs.label,
+          activeEpisodeId === 'before-the-ice'
+            ? 'Field Anomaly · Press X to Survey'
+            : 'Field Site · Collect Site',
+          'field',
+          1.8,
+        );
+      }
+    }
+    for (const mine of world.data.goldMines) {
+      if (isVisibleAt(mine.x, mine.y, mine.discovered)) {
+        if (activeEpisodeId === 'before-the-ice') {
+          consider(
+            mine.x,
+            mine.y,
+            mine.worked ? 'Worked Ancient Quarry' : 'Ancient Quarry',
+            mine.worked ? 'Already surveyed' : 'Press X to Survey',
+            'quarry',
+            1.8,
+          );
+        } else {
+          consider(mine.x, mine.y, 'Gold Mine', 'Chart discovery', 'quarry', 1.8);
+        }
+      }
+    }
+    for (const stl of world.data.settlements) {
+      if (stl.discovered || !fogEnabled) {
+        consider(stl.x, stl.y, stl.name ?? 'Village', 'Settlement · Press E to Enter', 'village', 1.8);
+      }
+    }
+
+    if (best) {
+      const hit = best as { title: string; sub: string; kind: MapTooltipKind };
+      mapTooltip.show(e.clientX, e.clientY, hit.title, hit.sub, hit.kind);
+    } else {
+      mapTooltip.hide();
+    }
+  };
+  const onCanvasPointerLeave = (): void => mapTooltip.hide();
+  canvasHost.addEventListener('pointermove', onCanvasPointerMove);
+  canvasHost.addEventListener('pointerleave', onCanvasPointerLeave);
+
   // Initial HUD hidden behind Title & Main Menu Screen over live 3D Seville Waterfront
   hud.setVisible(false);
   syncHud();
@@ -3122,7 +3721,12 @@ async function bootstrap(): Promise<void> {
       }
 
       if (!modalOpen) {
-        clock.advance(dt);
+        const shouldAdvanceClock =
+          !fieldPullBar.isOpen() &&
+          (cmd.dx !== 0 || cmd.dy !== 0 || expedition.isActivelyMoving());
+        if (shouldAdvanceClock) {
+          clock.advance(dt);
+        }
         if (expedition.isDemoMode() && (cmd.dx !== 0 || cmd.dy !== 0)) {
           expedition.setDemoMode(false);
           hud.showToast('MANUAL CONTROL', 'Observer demo ended — helm is yours.', 'discovery');
@@ -3141,9 +3745,74 @@ async function bootstrap(): Promise<void> {
         renderer.updateDirtyChunks(dirtyChunks);
       }
 
+      // Advance Episode III active Sonar / Survey pulses, echoes & bearing whisper
+      if (sonarCooldown > 0) {
+        sonarCooldown = Math.max(0, sonarCooldown - dt);
+      }
+      if (sonarBearingHint) {
+        sonarBearingHint.ttl -= dt;
+        if (sonarBearingHint.ttl <= 0) sonarBearingHint = null;
+      }
+      if (sonarPulses.length > 0 || sonarEchoes.length > 0) {
+        const triggered = stepSonarPulses(
+          sonarPulses,
+          sonarEchoes,
+          world,
+          dt,
+          Boolean(beforeIceStatus?.bathymetryActive),
+          beforeIceStatus,
+        );
+        for (const echo of triggered) {
+          audio.playSonarEcho(echo.kind, echo.strength);
+          if (echo.kind === 'megalith') {
+            worldCallouts.spawn(echo.x, 1.5, echo.y, '✦ MEGALITH ECHO', 'discovery');
+          } else if (echo.kind === 'masonry') {
+            worldCallouts.spawn(echo.x, 1.3, echo.y, '✦ ANOMALY', 'echo');
+          }
+        }
+      }
+      // Auto-extract/close Field Pull strip if party sails/marches away from the site
+      if (fieldPullBar.isOpen() && fieldPullTarget) {
+        const tc = getFieldPullCoords(fieldPullTarget);
+        const distToTarget = world.distanceTiles(
+          expedition.state.x,
+          expedition.state.y,
+          tc.x,
+          tc.y,
+        );
+        if (distToTarget > 3.5) {
+          handleExtractFieldPull();
+        }
+      }
+
       syncVillageVisibility();
       renderer.setParty(expedition.state);
+      renderer.syncSonarOverlay(sonarPulses, sonarEchoes, sonarBearingHint);
       renderer.render(dt);
+
+      // Contextual overworld field tips (deduplicated per run, off on Master by default)
+      if (!modalOpen && !expedition.isDemoMode()) {
+        const curMode = expedition.state.mode;
+        if (activeEpisodeId === 'columbus' && lastExpeditionMode === 'ship' && curMode === 'land') {
+          maybeShowTip('ep1_anchor_ship');
+        }
+        lastExpeditionMode = curMode;
+
+        const foodWks = expedition.inventory.raw.foodWeeks;
+        if (foodWks > 0 && foodWks <= 12) {
+          maybeShowTip('low_food');
+        }
+        if (
+          activeEpisodeId === 'columbus' &&
+          !campaign.getState().inEurope &&
+          (expedition.inventory.raw.gold >= 600 || world.getDiscoveredCounts().villages >= 5)
+        ) {
+          maybeShowTip('ep1_return_home');
+        }
+      }
+      worldCallouts.update(dt, !modalOpen, (wx, wy, wz) =>
+        renderer.projectWorldToScreen(wx, wy, wz),
+      );
 
       const zoom = renderer.getZoomState();
       if (zoom.isWorldMap !== lastIsWorldMap) {
@@ -3156,6 +3825,7 @@ async function bootstrap(): Promise<void> {
         syncHud();
       }
     } else if (sceneMode === 'village' && activeVillage) {
+      worldCallouts.update(0, false, (wx, wy, wz) => renderer.projectWorldToScreen(wx, wy, wz));
       interiorElapsed += dt;
       if (!modalOpen) {
         if (expedition.isDemoMode()) {

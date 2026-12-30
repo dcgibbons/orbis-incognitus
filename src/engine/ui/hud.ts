@@ -8,6 +8,7 @@ export interface HudCallbacks {
   onMonthChange(month: number): void;
   onToggleAudio(): void;
   onToggleMusic?(): void;
+  onToggleTips?(): void;
   onSwitchWorld(mode: 'historical' | 'procedural', seed: string): void;
   onResetCamera(): void;
   onOpenTransfer?(): void;
@@ -27,6 +28,7 @@ export interface HudCallbacks {
   onUseMedicine?(): void;
   onToggleBathymetry?(): void;
   onExcavateMegalith?(): void;
+  onSonarPulse?(): void;
   onWaitMonth?(): void;
 }
 
@@ -158,6 +160,7 @@ export class HudController {
   private readonly hubBtn: HTMLButtonElement;
   private readonly waterfrontBtn: HTMLButtonElement;
   private readonly episodesBtn: HTMLButtonElement;
+  private readonly tipsBtn: HTMLButtonElement;
   private readonly packBtn: HTMLButtonElement;
   private readonly bearingsBtn: HTMLButtonElement;
   private readonly transferBtn: HTMLButtonElement;
@@ -169,6 +172,7 @@ export class HudController {
   private readonly collectSiteBtn: HTMLButtonElement;
   private readonly restCampBtn: HTMLButtonElement;
   private readonly useMedicineBtn: HTMLButtonElement;
+  private readonly sonarBtn: HTMLButtonElement;
   private readonly bathymetryBtn: HTMLButtonElement;
   private readonly excavateBtn: HTMLButtonElement;
   private readonly waitMonthBtn: HTMLButtonElement;
@@ -351,7 +355,13 @@ export class HudController {
     this.episodesBtn.type = 'button';
     this.episodesBtn.title = 'Return to the Orbis Incognitus title & episode menu';
     this.episodesBtn.addEventListener('click', () => this.callbacks.onOpenTitleMenu?.());
-    hubRow.append(this.hubBtn, this.waterfrontBtn, this.episodesBtn);
+
+    this.tipsBtn = createEl('button', 'hud-btn hud-btn-action is-active', 'Tips');
+    this.tipsBtn.type = 'button';
+    this.tipsBtn.title = 'Toggle contextual in-game field tips';
+    this.tipsBtn.addEventListener('click', () => this.callbacks.onToggleTips?.());
+
+    hubRow.append(this.hubBtn, this.waterfrontBtn, this.episodesBtn, this.tipsBtn);
 
     const actionRow = createEl('div', 'hud-tool-row hud-tool-actions');
     this.packBtn = createEl('button', 'hud-btn hud-btn-action', 'Pack (I)');
@@ -420,6 +430,12 @@ export class HudController {
     this.collectSiteBtn.title = 'Inspect and collect nearby field site';
     this.collectSiteBtn.addEventListener('click', () => this.callbacks.onCollectFieldSite?.());
 
+    this.sonarBtn = createEl('button', 'hud-btn hud-btn-action hud-btn--sonar', 'Pulse (Q)');
+    this.sonarBtn.type = 'button';
+    this.sonarBtn.hidden = true;
+    this.sonarBtn.title = 'Fire active 3D Sonar / Survey Pulse (Q)';
+    this.sonarBtn.addEventListener('click', () => this.callbacks.onSonarPulse?.());
+
     this.bathymetryBtn = createEl('button', 'hud-btn hud-btn-action', '−120m Lens (G)');
     this.bathymetryBtn.type = 'button';
     this.bathymetryBtn.hidden = true;
@@ -442,6 +458,7 @@ export class HudController {
       this.restCampBtn,
       this.useMedicineBtn,
       this.collectSiteBtn,
+      this.sonarBtn,
       this.bathymetryBtn,
       this.excavateBtn,
       this.waitMonthBtn,
@@ -702,6 +719,10 @@ export class HudController {
       this.updateMusicBtn(snapshot.musicMuted);
       this.lastMusicMuted = snapshot.musicMuted;
     }
+    if (snapshot.tipsEnabled !== undefined) {
+      this.tipsBtn.classList.toggle('is-active', snapshot.tipsEnabled);
+      this.tipsBtn.textContent = snapshot.tipsEnabled ? 'Tips: ON' : 'Tips: OFF';
+    }
 
     const inferredProc = /seed|procedural|new world/i.test(snapshot.sourceLabel);
     if (!this.seedInitialized) {
@@ -798,13 +819,14 @@ export class HudController {
         } else {
           this.seasonChipEl.hidden = true;
         }
+        this.sonarBtn.hidden = false;
         this.bathymetryBtn.hidden = false;
         this.bathymetryBtn.classList.toggle('is-active', snapshot.bathymetryActive);
         this.bathymetryBtn.textContent = snapshot.bathymetryActive
           ? '−120m Lens ON (G)'
           : '−120m Lens (G)';
         if (snapshot.nearbyMegalith && !snapshot.nearbyMegalith.decoded) {
-          this.excavateBtn.textContent = `Excavate: ${snapshot.nearbyMegalith.name} (X)`;
+          this.excavateBtn.textContent = `Survey: ${snapshot.nearbyMegalith.name} (X)`;
           this.excavateBtn.hidden = false;
           const needsEquinox =
             snapshot.nearbyMegalith.celestialWindow === 'equinox' &&
@@ -815,6 +837,14 @@ export class HudController {
             snapshot.month !== 5 &&
             snapshot.month !== 11;
           this.waitMonthBtn.hidden = !(needsEquinox || needsSolstice);
+        } else if (snapshot.nearbyFieldSite && !snapshot.nearbyFieldSite.collected) {
+          this.excavateBtn.textContent = `Survey: ${snapshot.nearbyFieldSite.label} (X)`;
+          this.excavateBtn.hidden = false;
+          this.waitMonthBtn.hidden = true;
+        } else if (snapshot.nearbyQuarry && !snapshot.nearbyQuarry.worked) {
+          this.excavateBtn.textContent = `Survey: Ancient Quarry (X)`;
+          this.excavateBtn.hidden = false;
+          this.waitMonthBtn.hidden = true;
         } else {
           this.excavateBtn.hidden = true;
           this.waitMonthBtn.hidden = true;
@@ -823,6 +853,7 @@ export class HudController {
         this.credibilityChipEl.hidden = true;
         this.tabletsChipEl.hidden = true;
         this.seasonChipEl.hidden = true;
+        this.sonarBtn.hidden = true;
         this.bathymetryBtn.hidden = true;
         this.excavateBtn.hidden = true;
         this.waitMonthBtn.hidden = true;
@@ -836,6 +867,7 @@ export class HudController {
       this.credibilityChipEl.hidden = true;
       this.tabletsChipEl.hidden = true;
       this.seasonChipEl.hidden = true;
+      this.sonarBtn.hidden = true;
       this.bathymetryBtn.hidden = true;
       this.excavateBtn.hidden = true;
       this.waitMonthBtn.hidden = true;

@@ -283,7 +283,7 @@ export const BEFORE_THE_ICE_DEF: GameDefinition = {
   startingInventory: {
     men: 12,
     bearers: 0,
-    foodWeeks: 40,
+    foodWeeks: 60,
     goods: 80,
     gold: 180,
     ships: 1,
