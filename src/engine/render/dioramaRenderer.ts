@@ -1,4 +1,11 @@
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { CHUNK_SIZE } from '../types.ts';
 import type {
   ActiveSceneMode,
@@ -8,72 +15,104 @@ import type {
   WaterfrontState,
   WorldQueryLike,
 } from '../types.ts';
+import { AtmosphereLayer } from './atmosphere.ts';
 import { DioramaCameraController } from './camera.ts';
-import { OCEAN_BASE_Y, buildChunkGeometry } from './chunkMesh.ts';
+import {
+  OCEAN_BASE_Y,
+  buildChunkGeometry,
+  fillFogDataTexture,
+  fillHeightDataTexture,
+} from './chunkMesh.ts';
 import { InteriorDioramaRenderer } from './interiorRenderer.ts';
+import {
+  createOceanShaderMaterial,
+  getOceanThemeForEpisode,
+  updateOceanUniforms,
+} from './oceanShader.ts';
 import { PALETTE } from './palette.ts';
 import { PartyMesh } from './partyMesh.ts';
 import { WorldProps } from './props.ts';
 import { SonarOverlay } from './sonarOverlay.ts';
+import { createTerrainMaterial, updateTerrainUniforms } from './terrainShader.ts';
 import type { SonarBearingHint, SonarEcho, SonarPulseState } from '../sim/fieldOps.ts';
+
+/** Razor-sharp micro-contrast + warm sunlit highlight / cool shadow filmic curve + soft vignette (zero blur!). */
+const CINEMATIC_DIORAMA_SHADER = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uResolution: { value: new THREE.Vector2(1280, 720) },
+    uSharpness: { value: 0.24 },
+    uVignette: { value: 0.18 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform vec2 uResolution;
+    uniform float uSharpness;
+    uniform float uVignette;
+    varying vec2 vUv;
+
+    void main() {
+      vec2 texel = 1.0 / max(uResolution, vec2(1.0));
+      vec4 col = texture2D(tDiffuse, vUv);
+
+      // Subtle unsharp-mask micro-contrast keeps painted PBR textures & ink contours crisp
+      vec3 blur = (
+        texture2D(tDiffuse, vUv + vec2(texel.x, 0.0)).rgb +
+        texture2D(tDiffuse, vUv - vec2(texel.x, 0.0)).rgb +
+        texture2D(tDiffuse, vUv + vec2(0.0, texel.y)).rgb +
+        texture2D(tDiffuse, vUv - vec2(0.0, texel.y)).rgb
+      ) * 0.25;
+      vec3 rgb = col.rgb + (col.rgb - blur) * uSharpness;
+
+      // Subtle filmic shadow/highlight separation (display sRGB space after OutputPass)
+      rgb = clamp(rgb, 0.0, 1.0);
+      rgb = mix(rgb, rgb * rgb * (3.0 - 2.0 * rgb), 0.10);
+      rgb *= vec3(1.015, 1.0, 0.985);
+
+      // Soft warm cartographic vignette around outer edges
+      vec2 vc = vUv - 0.5;
+      float vig = smoothstep(0.42, 0.92, length(vc * vec2(1.16, 1.0)));
+      rgb *= 1.0 - vig * uVignette;
+
+      gl_FragColor = vec4(rgb, col.a);
+    }
+  `,
+};
 
 export interface DioramaRendererOptions {
   fogEnabled?: boolean;
   month?: number;
 }
 
-/** Procedural subtle cartographic ocean wave/parchment wash texture. */
-function createOceanTexture(): THREE.CanvasTexture {
-  const size = 256;
+/** Procedural tileable terrain relief micro-bump map for handcrafted tabletop grain. */
+function createTerrainBumpTexture(): THREE.CanvasTexture {
+  const size = 128;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.fillStyle = PALETTE.OCEAN_BASE_CANVAS_A;
+    ctx.fillStyle = '#808080';
     ctx.fillRect(0, 0, size, size);
-
-    // Soft overlapping wash bands like hand-tinted watercolor oceans
-    ctx.strokeStyle = 'rgba(135, 195, 205, 0.12)';
-    ctx.lineWidth = 2;
-    for (let y = 8; y < size; y += 16) {
-      ctx.beginPath();
-      for (let x = 0; x <= size; x += 8) {
-        const wave = Math.sin((x / size) * Math.PI * 4 + y * 0.25) * 3.2;
-        if (x === 0) ctx.moveTo(x, y + wave);
-        else ctx.lineTo(x, y + wave);
-      }
-      ctx.stroke();
-    }
-
-    // Subtle secondary diagonal stipple/wash
-    ctx.fillStyle = 'rgba(255, 245, 220, 0.04)';
-    for (let i = 0; i < 420; i++) {
-      const px = ((i * 73) % size);
-      const py = ((i * 137) % size);
-      const r = (i % 3) + 1;
-      ctx.fillRect(px, py, r, r);
-    }
-
-    // Very faint cartographic cross-hatching lines
-    ctx.strokeStyle = 'rgba(220, 205, 168, 0.05)';
-    ctx.lineWidth = 1;
-    for (let i = 0; i < size; i += 32) {
-      ctx.beginPath();
-      ctx.moveTo(i, 0);
-      ctx.lineTo(i, size);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(0, i);
-      ctx.lineTo(size, i);
-      ctx.stroke();
+    for (let i = 0; i < 2400; i++) {
+      const px = (i * 73 + (i >> 3) * 19) % size;
+      const py = (i * 137 + (i >> 2) * 31) % size;
+      const shade = 92 + ((i * 53) % 74);
+      ctx.fillStyle = `rgb(${shade},${shade},${shade})`;
+      ctx.fillRect(px, py, (i % 3) + 1, (i % 2) + 1);
     }
   }
-
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.repeat.set(16, 16);
   return tex;
 }
 
@@ -189,9 +228,13 @@ export class DioramaRenderer {
   private cameraController: DioramaCameraController;
 
   private sunLight: THREE.DirectionalLight;
-  private readonly baseSunColor = new THREE.Color(0xfff0d0);
+  private hemiLight: THREE.HemisphereLight;
+  private baseSunColor = new THREE.Color(0xfff0d0);
   private readonly hazardFlashColor = new THREE.Color(0xd96236);
-  private readonly baseSunIntensity = 1.55;
+  private baseSunIntensity = 1.42;
+  private readonly baseBgColor = new THREE.Color(0x2a231c);
+  private readonly bathyBgColor = new THREE.Color(0x0d1a24);
+  private readonly currentBgColor = new THREE.Color(0x2a231c);
   private readonly hazardPulseDuration = 0.35;
   private hazardPulseRemaining = 0;
   private hazardFlashActive = false;
@@ -200,6 +243,7 @@ export class DioramaRenderer {
   private terrainGroup = new THREE.Group();
   private tabletopGroup = new THREE.Group();
   private props = new WorldProps();
+  private atmosphere = new AtmosphereLayer();
   private sonarOverlay = new SonarOverlay();
   private partyMesh = new PartyMesh();
   private readonly projVec = new THREE.Vector3();
@@ -207,11 +251,29 @@ export class DioramaRenderer {
   private sceneMode: ActiveSceneMode = 'overworld';
 
   private chunkMaterial: THREE.MeshStandardMaterial;
+  private terrainBumpTexture: THREE.CanvasTexture;
+  private envRenderTarget: THREE.WebGLRenderTarget;
+  private composer: EffectComposer;
+  private composerRT: THREE.WebGLRenderTarget;
+  private gtaoPass: GTAOPass;
+  private bloomPass: UnrealBloomPass;
+  private dioramaPass: ShaderPass;
   private chunkMeshes = new Map<string, THREE.Mesh>();
 
-  private oceanTexture: THREE.CanvasTexture;
-  private oceanMaterial: THREE.MeshStandardMaterial | null = null;
+  private meadowTex: THREE.Texture | null = null;
+  private cliffTex: THREE.Texture | null = null;
+  private sandTex: THREE.Texture | null = null;
+  private parchmentTex: THREE.Texture | null = null;
+  private pbrTexturesReady = 0;
+
+  private fogDataTex: THREE.DataTexture | null = null;
+  private fogDataBytes: Uint8Array | null = null;
+  private heightDataTex: THREE.DataTexture | null = null;
+  private heightDataBytes: Uint8Array | null = null;
+
+  private oceanShaderMat: THREE.ShaderMaterial | null = null;
   private compassTexture: THREE.CanvasTexture;
+  private bathySmooth = 0;
 
   private tabletopGeometries: THREE.BufferGeometry[] = [];
   private tabletopMaterials: THREE.Material[] = [];
@@ -252,7 +314,7 @@ export class DioramaRenderer {
     this.renderer.setSize(width, height, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.toneMappingExposure = 0.96;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.domElement.style.display = 'block';
@@ -261,16 +323,25 @@ export class DioramaRenderer {
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(PALETTE.BACKGROUND);
-    this.fog = new THREE.Fog(PALETTE.BACKGROUND, 520, 1380);
+    this.scene.background = new THREE.Color(0x2a231c);
+    this.fog = new THREE.Fog(0x2a231c, 520, 1380);
     this.scene.fog = this.fog;
 
     this.cameraController = new DioramaCameraController(width / height);
     this.interiorRenderer = new InteriorDioramaRenderer(width / height);
 
-    // Museum sunlit lighting rig
-    const hemiLight = new THREE.HemisphereLight(0xfff6e3, 0x907b5d, 0.96);
-    this.scene.add(hemiLight);
+    // Museum PBR environment reflections via RoomEnvironment + PMREM
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const roomEnv = new RoomEnvironment();
+    this.envRenderTarget = pmrem.fromScene(roomEnv, 0.04);
+    roomEnv.dispose();
+    pmrem.dispose();
+    this.scene.environment = this.envRenderTarget.texture;
+    this.scene.environmentIntensity = 0.20;
+    this.interiorRenderer.setEnvironment(this.envRenderTarget.texture);
+
+    this.hemiLight = new THREE.HemisphereLight(0xfff6e3, 0x907b5d, 0.38);
+    this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight(this.baseSunColor, this.baseSunIntensity);
     this.sunLight.position.set(180, 220, 135);
@@ -288,19 +359,46 @@ export class DioramaRenderer {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    const rimLight = new THREE.DirectionalLight(0xbad6e2, 0.34);
+    const rimLight = new THREE.DirectionalLight(0xbad6e2, 0.20);
     rimLight.position.set(-140, 110, -120);
     this.scene.add(rimLight);
 
-    this.chunkMaterial = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.88,
-      metalness: 0.03,
-      flatShading: true,
-    });
+    this.terrainBumpTexture = createTerrainBumpTexture();
+    this.chunkMaterial = createTerrainMaterial(this.terrainBumpTexture, null);
 
-    this.oceanTexture = createOceanTexture();
     this.compassTexture = createCompassRoseTexture();
+
+    // EffectComposer post-processing pipeline: Render -> GTAO -> HDR Bloom -> Output (ACES + sRGB) -> Crisp Micro-Contrast/Vignette
+    const dpr = this.renderer.getPixelRatio();
+    const rtW = Math.max(1, Math.floor(width * dpr));
+    const rtH = Math.max(1, Math.floor(height * dpr));
+    this.composerRT = new THREE.WebGLRenderTarget(rtW, rtH, {
+      type: THREE.HalfFloatType,
+      samples: 0,
+    });
+    this.composer = new EffectComposer(this.renderer, this.composerRT);
+    this.composer.setPixelRatio(dpr);
+    this.composer.setSize(width, height);
+    this.composer.addPass(new RenderPass(this.scene, this.cameraController.camera));
+    this.gtaoPass = new GTAOPass(this.scene, this.cameraController.camera, width, height);
+    this.gtaoPass.blendIntensity = 0.58;
+    this.gtaoPass.updateGtaoMaterial({
+      radius: 1.4,
+      distanceExponent: 1.6,
+      thickness: 1.5,
+      scale: 1.0,
+      samples: 12,
+      distanceFallOff: 0.9,
+    });
+    this.composer.addPass(this.gtaoPass);
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.16, 0.32, 1.18);
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(new OutputPass());
+    this.dioramaPass = new ShaderPass(CINEMATIC_DIORAMA_SHADER);
+    this.dioramaPass.uniforms.uResolution.value.set(rtW, rtH);
+    this.composer.addPass(this.dioramaPass);
+
+    this.loadPbrTextures();
 
     this.terrainGroup.name = 'TerrainChunks';
     this.tabletopGroup.name = 'TabletopEnvironment';
@@ -308,6 +406,7 @@ export class DioramaRenderer {
     this.scene.add(this.tabletopGroup);
     this.scene.add(this.terrainGroup);
     this.scene.add(this.props.group);
+    this.scene.add(this.atmosphere.group);
     this.scene.add(this.sonarOverlay.group);
     this.scene.add(this.partyMesh.group);
     this.scene.add(this.partyMesh.waypointGroup);
@@ -321,6 +420,98 @@ export class DioramaRenderer {
     this.chunkMeshes.clear();
   }
 
+  private loadPbrTextures(): void {
+    const loader = new THREE.TextureLoader();
+    const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    const loadOne = (url: string, assign: (t: THREE.Texture) => void): void => {
+      loader.load(url, (tex) => {
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = maxAniso;
+        tex.needsUpdate = true;
+        assign(tex);
+        this.pbrTexturesReady++;
+        if (this.pbrTexturesReady >= 4) {
+          updateTerrainUniforms(this.chunkMaterial, {
+            meadowTex: this.meadowTex,
+            cliffTex: this.cliffTex,
+            sandTex: this.sandTex,
+            parchmentTex: this.parchmentTex,
+            hasTextures: true,
+          });
+          if (this.oceanShaderMat && this.parchmentTex) {
+            this.oceanShaderMat.uniforms.uParchmentTex.value = this.parchmentTex;
+            this.oceanShaderMat.uniforms.uHasParchment.value = 1;
+          }
+        }
+      });
+    };
+    loadOne('./art/tex_meadow.jpg', (t) => (this.meadowTex = t));
+    loadOne('./art/tex_cliff.jpg', (t) => (this.cliffTex = t));
+    loadOne('./art/tex_sand.jpg', (t) => (this.sandTex = t));
+    loadOne('./art/tex_parchment.jpg', (t) => (this.parchmentTex = t));
+  }
+
+  private disposeDataTextures(): void {
+    if (this.fogDataTex) {
+      this.fogDataTex.dispose();
+      this.fogDataTex = null;
+      this.fogDataBytes = null;
+    }
+    if (this.heightDataTex) {
+      this.heightDataTex.dispose();
+      this.heightDataTex = null;
+      this.heightDataBytes = null;
+    }
+  }
+
+  private createWorldDataTextures(world: WorldQueryLike): void {
+    this.disposeDataTextures();
+    const { width, height } = world;
+    const wrapS = world.data.wrapX ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
+
+    this.fogDataBytes = new Uint8Array(width * height * 4);
+    fillFogDataTexture(world, this.fogDataBytes);
+    this.fogDataTex = new THREE.DataTexture(
+      this.fogDataBytes,
+      width,
+      height,
+      THREE.RGBAFormat,
+      THREE.UnsignedByteType,
+    );
+    this.fogDataTex.magFilter = THREE.LinearFilter;
+    this.fogDataTex.minFilter = THREE.LinearFilter;
+    this.fogDataTex.wrapS = wrapS;
+    this.fogDataTex.wrapT = THREE.ClampToEdgeWrapping;
+    this.fogDataTex.generateMipmaps = false;
+    this.fogDataTex.needsUpdate = true;
+
+    this.heightDataBytes = new Uint8Array(width * height * 4);
+    fillHeightDataTexture(world, this.heightDataBytes, this.bathymetryLens);
+    this.heightDataTex = new THREE.DataTexture(
+      this.heightDataBytes,
+      width,
+      height,
+      THREE.RGBAFormat,
+      THREE.UnsignedByteType,
+    );
+    this.heightDataTex.magFilter = THREE.LinearFilter;
+    this.heightDataTex.minFilter = THREE.LinearFilter;
+    this.heightDataTex.wrapS = wrapS;
+    this.heightDataTex.wrapT = THREE.ClampToEdgeWrapping;
+    this.heightDataTex.generateMipmaps = false;
+    this.heightDataTex.needsUpdate = true;
+
+    updateTerrainUniforms(this.chunkMaterial, {
+      fogTex: this.fogDataTex,
+      fogEnabled: this.fogEnabled,
+      worldWidth: width,
+      worldHeight: height,
+      wrapX: world.data.wrapX,
+    });
+  }
+
   private clearTabletop(): void {
     while (this.tabletopGroup.children.length > 0) {
       this.tabletopGroup.remove(this.tabletopGroup.children[0]);
@@ -329,7 +520,7 @@ export class DioramaRenderer {
     for (const m of this.tabletopMaterials) m.dispose();
     this.tabletopGeometries = [];
     this.tabletopMaterials = [];
-    this.oceanMaterial = null;
+    this.oceanShaderMat = null;
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
@@ -349,22 +540,30 @@ export class DioramaRenderer {
     const cx = width * 0.5;
     const cz = height * 0.5;
 
-    // 1. Shared subtle animated ocean base plane
-    this.oceanTexture.repeat.set(Math.max(4, width / 28), Math.max(4, height / 28));
-    const oceanGeo = this.trackGeo(new THREE.PlaneGeometry(width, height));
+    // 1. Depth-aware translucent GLSL ocean sampling real seabed depth & bilinear fog-of-war
+    const oceanSegsX = Math.max(48, Math.min(144, Math.floor(width * 0.5)));
+    const oceanSegsZ = Math.max(48, Math.min(144, Math.floor(height * 0.5)));
+    const oceanGeo = this.trackGeo(new THREE.PlaneGeometry(width, height, oceanSegsX, oceanSegsZ));
     oceanGeo.rotateX(-Math.PI / 2);
-    const oceanMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: this.oceanTexture,
-        color: 0xffffff,
-        roughness: 0.55,
-        metalness: 0.08,
-      }),
+    const oceanTheme = getOceanThemeForEpisode(gameDef.id);
+    const shaderMat = this.trackMat(
+      createOceanShaderMaterial(
+        oceanTheme,
+        this.baseBgColor.getHex(),
+        this.fog.near,
+        this.fog.far,
+        this.heightDataTex,
+        this.fogDataTex,
+        width,
+        height,
+        world.data.wrapX,
+        this.parchmentTex,
+      ),
     );
-    this.oceanMaterial = oceanMat;
-    const oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
+    this.oceanShaderMat = shaderMat;
+    const oceanMesh = new THREE.Mesh(oceanGeo, shaderMat);
     oceanMesh.position.set(cx, OCEAN_BASE_Y, cz);
-    oceanMesh.receiveShadow = true;
+    oceanMesh.renderOrder = 2;
     this.tabletopGroup.add(oceanMesh);
 
     // 2. Dark walnut wooden tabletop plinth beneath & framing the map
@@ -381,7 +580,7 @@ export class DioramaRenderer {
       }),
     );
     const plinthMesh = new THREE.Mesh(plinthGeo, plinthMat);
-    plinthMesh.position.set(cx, -plinthH * 0.5 - 0.30, cz);
+    plinthMesh.position.set(cx, -plinthH * 0.5 - 1.55, cz);
     plinthMesh.receiveShadow = true;
     this.tabletopGroup.add(plinthMesh);
 
@@ -433,7 +632,7 @@ export class DioramaRenderer {
     }
 
     // 3. Subtle brass/ink latitude & longitude graticule lines
-    const lineY = 0.135; // floats barely above fog parchment & ocean shoals
+    const lineY = 0.055; // rests gently across ocean & shoals without cutting through high peaks
     const gratPositions: number[] = [];
 
     // Longitude lines every 32 tiles
@@ -524,7 +723,8 @@ export class DioramaRenderer {
     const roseMesh = new THREE.Mesh(roseGeo, roseMat);
     const roseX = Math.min(width - roseSize * 0.75, Math.max(roseSize * 0.75, width * 0.84));
     const roseZ = Math.min(height - roseSize * 0.75, Math.max(roseSize * 0.75, height * 0.48));
-    roseMesh.position.set(roseX, OCEAN_BASE_Y + 0.04, roseZ);
+    roseMesh.position.set(roseX, OCEAN_BASE_Y + 0.03, roseZ);
+    roseMesh.renderOrder = 3;
     this.tabletopGroup.add(roseMesh);
   }
 
@@ -554,6 +754,7 @@ export class DioramaRenderer {
       const mesh = new THREE.Mesh(result.geometry, this.chunkMaterial);
       mesh.receiveShadow = true;
       mesh.castShadow = true;
+      mesh.renderOrder = 0;
       mesh.matrixAutoUpdate = false;
       mesh.updateMatrix();
       this.terrainGroup.add(mesh);
@@ -582,10 +783,42 @@ export class DioramaRenderer {
     this.world = world;
     this.gameDef = gameDef;
     if (options?.bathymetryLens !== undefined) this.bathymetryLens = options.bathymetryLens;
+
+    // Apply episode-specific lighting & atmosphere mood (dark studio surround frames the sunlit diorama)
+    if (gameDef.id === 'before-the-ice') {
+      this.baseBgColor.setHex(0x1b2730);
+      this.baseSunColor.setHex(0xf2f7fc);
+      this.baseSunIntensity = 1.48;
+      this.hemiLight.color.setHex(0xdcebf2);
+      this.hemiLight.groundColor.setHex(0x63737a);
+    } else if (gameDef.id === 'livingstone') {
+      this.baseBgColor.setHex(0x32281e);
+      this.baseSunColor.setHex(0xffe6b3);
+      this.baseSunIntensity = 1.45;
+      this.hemiLight.color.setHex(0xfff0cc);
+      this.hemiLight.groundColor.setHex(0x8c6d48);
+    } else {
+      this.baseBgColor.setHex(0x2a231c);
+      this.baseSunColor.setHex(0xfff0d0);
+      this.baseSunIntensity = 1.42;
+      this.hemiLight.color.setHex(0xfff6e3);
+      this.hemiLight.groundColor.setHex(0x907b5d);
+    }
+    this.sunLight.color.copy(this.baseSunColor);
+    this.sunLight.intensity = this.baseSunIntensity;
+    this.currentBgColor.copy(this.bathymetryLens ? this.bathyBgColor : this.baseBgColor);
+    this.scene.background = this.currentBgColor;
+    this.fog.color.copy(this.currentBgColor);
+
+    this.bathySmooth = this.bathymetryLens ? 1 : 0;
+    this.partyMesh.setEra(gameDef.id);
+    this.interiorRenderer.setEra(gameDef.id);
     this.cameraController.setWorldBounds(world.width, world.height);
+    this.createWorldDataTextures(world);
     this.buildTabletopEnvironment(world, gameDef);
     this.rebuildAllChunks();
     this.props.setWorld(world, gameDef, this.fogEnabled, this.month);
+    this.atmosphere.setWorld(world, gameDef.id);
     this.sonarOverlay.clear();
     this.pendingPropsRefresh = false;
     this.pendingFullRebuild = false;
@@ -601,6 +834,7 @@ export class DioramaRenderer {
     const chunksX = Math.ceil(this.world.width / CHUNK_SIZE);
     const chunksY = Math.ceil(this.world.height / CHUNK_SIZE);
 
+    let fogPatched = false;
     for (const key of chunkKeys) {
       const comma = key.indexOf(',');
       if (comma < 0) continue;
@@ -610,6 +844,20 @@ export class DioramaRenderer {
         continue;
       }
       this.rebuildChunk(cx, cy);
+      if (this.fogDataBytes) {
+        fillFogDataTexture(
+          this.world,
+          this.fogDataBytes,
+          cx * CHUNK_SIZE,
+          cy * CHUNK_SIZE,
+          (cx + 1) * CHUNK_SIZE,
+          (cy + 1) * CHUNK_SIZE,
+        );
+        fogPatched = true;
+      }
+    }
+    if (fogPatched && this.fogDataTex) {
+      this.fogDataTex.needsUpdate = true;
     }
     this.pendingPropsRefresh = true;
   }
@@ -617,6 +865,7 @@ export class DioramaRenderer {
   setFogEnabled(enabled: boolean): void {
     if (this.fogEnabled === enabled) return;
     this.fogEnabled = enabled;
+    updateTerrainUniforms(this.chunkMaterial, { fogEnabled: enabled });
     this.pendingFullRebuild = true;
     this.pendingPropsRefresh = true;
   }
@@ -690,6 +939,10 @@ export class DioramaRenderer {
     if (this.bathymetryLens === enabled) return;
     this.bathymetryLens = enabled;
     if (this.world) {
+      if (this.heightDataBytes && this.heightDataTex) {
+        fillHeightDataTexture(this.world, this.heightDataBytes, this.bathymetryLens);
+        this.heightDataTex.needsUpdate = true;
+      }
       this.pendingFullRebuild = true;
       this.props.refreshMegaliths(this.world, this.fogEnabled, this.bathymetryLens, this.triangulated);
     }
@@ -769,8 +1022,8 @@ export class DioramaRenderer {
     const dt = Math.min(Math.max(dtSeconds, 0), 0.1);
     this.elapsedSeconds += dt;
 
-    if (this.sceneMode === 'village' || this.sceneMode === 'europe') {
-      this.interiorRenderer.render(this.renderer, this.sceneMode);
+    if (this.sceneMode === 'europe' || this.sceneMode === 'village') {
+      // Illustrated 2.5D stages handle 'europe' and 'village' without wasting WebGL frames.
       return;
     }
 
@@ -782,10 +1035,31 @@ export class DioramaRenderer {
       this.pendingPropsRefresh = false;
     }
 
-    // Subtle animated ocean shimmer/drift
-    if (this.oceanMaterial) {
-      this.oceanTexture.offset.x = (this.elapsedSeconds * 0.012) % 1;
-      this.oceanTexture.offset.y = Math.sin(this.elapsedSeconds * 0.15) * 0.04;
+    // Smooth background/fog transition when Glacial Bathymetry Lens toggles
+    const targetBg = this.bathymetryLens ? this.bathyBgColor : this.baseBgColor;
+    this.currentBgColor.lerp(targetBg, 1 - Math.exp(-5.0 * dt));
+    this.scene.background = this.currentBgColor;
+    this.fog.color.copy(this.currentBgColor);
+
+    // Sync smooth bathymetry blend & shaders
+    const bathyTarget = this.bathymetryLens ? 1 : 0;
+    this.bathySmooth += (bathyTarget - this.bathySmooth) * (1 - Math.exp(-5.5 * dt));
+    updateTerrainUniforms(this.chunkMaterial, {
+      time: this.elapsedSeconds,
+      fogEnabled: this.fogEnabled,
+      bathymetryMode: this.bathySmooth,
+    });
+    if (this.oceanShaderMat) {
+      updateOceanUniforms(this.oceanShaderMat, {
+        time: this.elapsedSeconds,
+        dt,
+        bathymetryTarget: bathyTarget,
+        fogEnabled: this.fogEnabled,
+        parchmentTex: this.parchmentTex,
+        fogColor: this.currentBgColor,
+        fogNear: this.fog.near,
+        fogFar: this.fog.far,
+      });
     }
 
     const followX = this.expedition
@@ -804,8 +1078,8 @@ export class DioramaRenderer {
 
     // Expand distance haze dynamically so full Tabletop World Chart stays crisp
     const dist = this.cameraController.getCurrentDistance();
-    this.fog.near = Math.max(220, dist * 1.45);
-    this.fog.far = Math.max(900, dist * 3.1);
+    this.fog.near = Math.max(260, dist * 1.65);
+    this.fog.far = Math.max(1050, dist * 3.4);
 
     // Keep shadow frustum tightly fitted around the camera focus for crisp local diorama shadows
     const focus = this.cameraController.getFocusPoint();
@@ -849,19 +1123,31 @@ export class DioramaRenderer {
         zoomState.zoomNormalized,
         dt,
         this.elapsedSeconds,
+        this.bathymetryLens,
       );
     }
 
     this.props.update(this.world, this.fogEnabled, this.elapsedSeconds);
-    this.renderer.render(this.scene, this.cameraController.camera);
+    this.atmosphere.update(dt, this.elapsedSeconds, this.expedition, this.world, this.fogEnabled);
+    this.composer.render();
   }
 
   resize(): void {
     const width = Math.max(1, this.container.clientWidth || window.innerWidth || 1280);
     const height = Math.max(1, this.container.clientHeight || window.innerHeight || 720);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.cameraController.setAspect(width / height);
     this.interiorRenderer.setAspect(width / height);
+    this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(width, height, false);
+    this.composer.setPixelRatio(dpr);
+    this.composer.setSize(width, height);
+    this.gtaoPass.setSize(width, height);
+    this.bloomPass.resolution.set(width, height);
+    this.dioramaPass.uniforms.uResolution.value.set(
+      Math.max(1, Math.floor(width * dpr)),
+      Math.max(1, Math.floor(height * dpr)),
+    );
   }
 
   dispose(): void {
@@ -874,13 +1160,24 @@ export class DioramaRenderer {
     this.expedition = null;
     this.clearChunks();
     this.clearTabletop();
+    this.disposeDataTextures();
+    this.meadowTex?.dispose();
+    this.cliffTex?.dispose();
+    this.sandTex?.dispose();
+    this.parchmentTex?.dispose();
     this.props.dispose();
+    this.atmosphere.dispose();
     this.sonarOverlay.dispose();
     this.partyMesh.dispose();
     this.interiorRenderer.dispose();
     this.chunkMaterial.dispose();
-    this.oceanTexture.dispose();
+    this.terrainBumpTexture.dispose();
+    this.envRenderTarget.dispose();
     this.compassTexture.dispose();
+    this.gtaoPass.dispose();
+    this.bloomPass.dispose();
+    this.composer.dispose();
+    this.composerRT.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

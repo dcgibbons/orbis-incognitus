@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { CultureId, FogLevel, TerrainId } from '../types.ts';
 import type { FieldSite, GameDefinition, PropStyle, Structure, WorldQueryLike } from '../types.ts';
-import { getTileSurfaceY } from './chunkMesh.ts';
+import { OCEAN_BASE_Y, sampleSmoothTerrainY } from './chunkMesh.ts';
 import {
   PALETTE,
   coordJitter,
@@ -232,95 +232,114 @@ function makeTranslated(
 }
 
 function createConiferCanopyGeo(): THREE.BufferGeometry {
-  const c1 = makeTranslated(new THREE.ConeGeometry(0.18, 0.34, 6), 0, 0.25, 0);
-  const c2 = makeTranslated(new THREE.ConeGeometry(0.135, 0.28, 6), 0, 0.43, 0);
-  const c3 = makeTranslated(new THREE.ConeGeometry(0.085, 0.21, 6), 0, 0.58, 0);
+  const c1 = makeTranslated(new THREE.ConeGeometry(0.21, 0.34, 8), 0, 0.23, 0);
+  const c2 = makeTranslated(new THREE.ConeGeometry(0.16, 0.29, 8), 0, 0.40, 0);
+  c2.rotateY(0.38);
+  const c3 = makeTranslated(new THREE.ConeGeometry(0.105, 0.23, 7), 0, 0.56, 0);
+  c3.rotateY(0.75);
   return mergeSimple([c1, c2, c3]);
 }
 
 function createBroadleafCanopyGeo(): THREE.BufferGeometry {
-  const main = makeTranslated(new THREE.IcosahedronGeometry(0.165, 0), 0, 0.31, 0, 1.08, 0.92, 1.08);
-  const lobe = makeTranslated(new THREE.IcosahedronGeometry(0.105, 0), 0.08, 0.26, 0.05, 1, 0.85, 1);
-  return mergeSimple([main, lobe]);
+  const main = makeTranslated(new THREE.IcosahedronGeometry(0.155, 1), 0, 0.34, 0, 1.12, 0.88, 1.06);
+  const lobeA = makeTranslated(new THREE.IcosahedronGeometry(0.115, 1), 0.10, 0.28, 0.05, 1.04, 0.86, 1.0);
+  const lobeB = makeTranslated(new THREE.IcosahedronGeometry(0.105, 1), -0.09, 0.29, -0.06, 0.98, 0.85, 1.05);
+  const crown = makeTranslated(new THREE.IcosahedronGeometry(0.095, 1), -0.01, 0.42, 0.03, 1.08, 0.82, 1.0);
+  return mergeSimple([main, lobeA, lobeB, crown]);
 }
 
 function createTrunkGeo(): THREE.BufferGeometry {
   return makeTranslated(new THREE.CylinderGeometry(0.025, 0.038, 0.17, 5), 0, 0.085, 0);
 }
 
-function createMountainPeakGeo(): THREE.BufferGeometry {
-  const main = makeTranslated(new THREE.ConeGeometry(0.68, 1.15, 6), 0, 0.48, 0);
-  const shoulder = makeTranslated(new THREE.ConeGeometry(0.42, 0.68, 5), 0.26, 0.24, 0.16);
-  const ridge = makeTranslated(new THREE.ConeGeometry(0.36, 0.56, 5), -0.24, 0.19, -0.14);
-  return mergeSimple([main, shoulder, ridge]);
-}
-
-function createSnowCapGeo(): THREE.BufferGeometry {
-  // Anchored with apex at local y = 0 so uniform scaling grows the snowline cleanly down the peak.
-  return makeTranslated(new THREE.ConeGeometry(0.35, 0.56, 6), 0, -0.28, 0);
+function createPitchedRoofGeo(width: number, depth: number, height: number): THREE.BufferGeometry {
+  const hw = width * 0.5;
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw, 0);
+  shape.lineTo(0, height);
+  shape.lineTo(hw, 0);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false });
+  geo.translate(0, 0, -depth * 0.5);
+  geo.computeVertexNormals();
+  return geo;
 }
 
 function createSettlementGeo(style: PropStyle): THREE.BufferGeometry {
   switch (style) {
     case 'hut': {
-      const h1 = makeTranslated(new THREE.ConeGeometry(0.15, 0.19, 6), -0.11, 0.15, -0.05);
-      const b1 = makeTranslated(new THREE.CylinderGeometry(0.125, 0.13, 0.09, 6), -0.11, 0.045, -0.05);
-      const h2 = makeTranslated(new THREE.ConeGeometry(0.12, 0.16, 6), 0.13, 0.13, 0.09);
-      const b2 = makeTranslated(new THREE.CylinderGeometry(0.10, 0.105, 0.08, 6), 0.13, 0.04, 0.09);
-      const h3 = makeTranslated(new THREE.ConeGeometry(0.11, 0.14, 6), 0.06, 0.11, -0.16);
-      const b3 = makeTranslated(new THREE.CylinderGeometry(0.09, 0.095, 0.07, 6), 0.06, 0.035, -0.16);
-      return mergeSimple([h1, b1, h2, b2, h3, b3]);
+      // Cluster of timber-framed round huts with pitched eaves and courtyard wall
+      const wall = makeTranslated(new THREE.BoxGeometry(0.46, 0.04, 0.06), 0, 0.02, 0.16);
+      const b1 = makeTranslated(new THREE.CylinderGeometry(0.115, 0.125, 0.10, 10), -0.12, 0.05, -0.04);
+      const r1 = makeTranslated(new THREE.ConeGeometry(0.155, 0.16, 10), -0.12, 0.165, -0.04);
+      const b2 = makeTranslated(new THREE.CylinderGeometry(0.095, 0.105, 0.09, 10), 0.13, 0.045, 0.06);
+      const r2 = makeTranslated(new THREE.ConeGeometry(0.135, 0.14, 10), 0.13, 0.145, 0.06);
+      const b3 = makeTranslated(new THREE.BoxGeometry(0.16, 0.085, 0.12), 0.07, 0.0425, -0.14);
+      const r3 = makeTranslated(createPitchedRoofGeo(0.20, 0.15, 0.085), 0.07, 0.085, -0.14);
+      return mergeSimple([wall, b1, r1, b2, r2, b3, r3]);
     }
     case 'lodge': {
-      const baseA = makeTranslated(new THREE.BoxGeometry(0.34, 0.12, 0.16), -0.04, 0.06, -0.08);
-      const roofA = new THREE.CylinderGeometry(0.01, 0.15, 0.12, 4);
-      roofA.rotateY(Math.PI / 4);
-      makeTranslated(roofA, -0.04, 0.175, -0.08, 1.75, 1, 0.88);
-      const baseB = makeTranslated(new THREE.BoxGeometry(0.24, 0.10, 0.14), 0.10, 0.05, 0.13);
-      const roofB = new THREE.CylinderGeometry(0.01, 0.13, 0.10, 4);
-      roofB.rotateY(Math.PI / 4);
-      makeTranslated(roofB, 0.10, 0.145, 0.13, 1.35, 1, 0.88);
-      return mergeSimple([baseA, roofA, baseB, roofB]);
+      // Architectural longhouse compound with overhanging pitched gable roofs
+      const terrace = makeTranslated(new THREE.BoxGeometry(0.50, 0.035, 0.42), 0, 0.0175, 0);
+      const hallA = makeTranslated(new THREE.BoxGeometry(0.32, 0.12, 0.16), -0.05, 0.095, -0.08);
+      const roofA = createPitchedRoofGeo(0.21, 0.36, 0.11);
+      roofA.rotateY(Math.PI / 2);
+      makeTranslated(roofA, -0.05, 0.155, -0.08);
+      const hallB = makeTranslated(new THREE.BoxGeometry(0.22, 0.10, 0.14), 0.10, 0.085, 0.11);
+      const roofB = createPitchedRoofGeo(0.18, 0.26, 0.09);
+      roofB.rotateY(Math.PI / 2);
+      makeTranslated(roofB, 0.10, 0.135, 0.11);
+      return mergeSimple([terrace, hallA, roofA, hallB, roofB]);
     }
     case 'pueblo': {
-      const plinth = makeTranslated(new THREE.BoxGeometry(0.46, 0.05, 0.42), 0, 0.025, 0);
-      const low = makeTranslated(new THREE.BoxGeometry(0.40, 0.12, 0.30), 0, 0.11, 0.03);
-      const mid = makeTranslated(new THREE.BoxGeometry(0.28, 0.11, 0.22), -0.04, 0.225, -0.01);
-      const top = makeTranslated(new THREE.BoxGeometry(0.16, 0.10, 0.14), -0.06, 0.33, -0.04);
-      const kiva = makeTranslated(new THREE.CylinderGeometry(0.08, 0.085, 0.08, 8), 0.13, 0.09, 0.13);
-      return mergeSimple([plinth, low, mid, top, kiva]);
+      // Terraced adobe courtyard compound with parapet walls & round kiva
+      const courtL = makeTranslated(new THREE.BoxGeometry(0.10, 0.09, 0.38), -0.19, 0.045, 0.02);
+      const courtR = makeTranslated(new THREE.BoxGeometry(0.10, 0.07, 0.30), 0.19, 0.035, 0.05);
+      const low = makeTranslated(new THREE.BoxGeometry(0.42, 0.13, 0.28), -0.01, 0.065, -0.04);
+      const mid = makeTranslated(new THREE.BoxGeometry(0.28, 0.11, 0.21), -0.05, 0.185, -0.06);
+      const top = makeTranslated(new THREE.BoxGeometry(0.16, 0.10, 0.14), -0.07, 0.29, -0.08);
+      const parapet = makeTranslated(new THREE.BoxGeometry(0.18, 0.025, 0.16), -0.07, 0.35, -0.08);
+      const kiva = makeTranslated(new THREE.CylinderGeometry(0.08, 0.085, 0.09, 12), 0.10, 0.045, 0.15);
+      return mergeSimple([courtL, courtR, low, mid, top, parapet, kiva]);
     }
     case 'pyramid': {
-      // Iconic stepped Aztec ziggurat + summit temple + central stair ramp.
-      const t1 = makeTranslated(new THREE.BoxGeometry(0.56, 0.12, 0.56), 0, 0.06, 0);
-      const t2 = makeTranslated(new THREE.BoxGeometry(0.42, 0.11, 0.42), 0, 0.175, 0);
-      const t3 = makeTranslated(new THREE.BoxGeometry(0.28, 0.10, 0.28), 0, 0.28, 0);
-      const shrine = makeTranslated(new THREE.BoxGeometry(0.15, 0.12, 0.15), 0, 0.39, 0);
-      const roof = makeTranslated(new THREE.BoxGeometry(0.18, 0.035, 0.18), 0, 0.465, 0);
-      const stairs = makeTranslated(new THREE.BoxGeometry(0.11, 0.32, 0.10), 0, 0.16, 0.26);
-      stairs.rotateX(-0.35);
-      return mergeSimple([t1, t2, t3, shrine, roof, stairs]);
+      // Stepped mesoamerican temple precinct with side shrines & central stairway
+      const base = makeTranslated(new THREE.BoxGeometry(0.56, 0.04, 0.56), 0, 0.02, 0);
+      const t1 = makeTranslated(new THREE.BoxGeometry(0.46, 0.11, 0.46), 0, 0.095, -0.02);
+      const t2 = makeTranslated(new THREE.BoxGeometry(0.34, 0.10, 0.34), 0, 0.20, -0.02);
+      const t3 = makeTranslated(new THREE.BoxGeometry(0.22, 0.09, 0.22), 0, 0.295, -0.02);
+      const shrine = makeTranslated(new THREE.BoxGeometry(0.14, 0.11, 0.13), 0, 0.395, -0.02);
+      const roof = makeTranslated(new THREE.BoxGeometry(0.18, 0.032, 0.16), 0, 0.465, -0.02);
+      const stairs = makeTranslated(new THREE.BoxGeometry(0.11, 0.32, 0.09), 0, 0.17, 0.22);
+      stairs.rotateX(-0.34);
+      const annex = makeTranslated(new THREE.BoxGeometry(0.14, 0.09, 0.12), -0.22, 0.085, 0.16);
+      const annexRoof = makeTranslated(createPitchedRoofGeo(0.16, 0.14, 0.05), -0.22, 0.13, 0.16);
+      return mergeSimple([base, t1, t2, t3, shrine, roof, stairs, annex, annexRoof]);
     }
     case 'citadel': {
-      // Terraced Inca stone stronghold with keep tower.
-      const wall = makeTranslated(new THREE.BoxGeometry(0.62, 0.08, 0.50), 0, 0.04, 0);
-      const terrace = makeTranslated(new THREE.BoxGeometry(0.48, 0.12, 0.36), 0, 0.14, 0);
-      const wingL = makeTranslated(new THREE.BoxGeometry(0.16, 0.20, 0.20), -0.15, 0.22, -0.06);
-      const wingR = makeTranslated(new THREE.BoxGeometry(0.16, 0.16, 0.20), 0.16, 0.20, 0.04);
-      const tower = makeTranslated(new THREE.CylinderGeometry(0.09, 0.115, 0.30, 8), 0.0, 0.33, -0.04);
-      const cap = makeTranslated(new THREE.ConeGeometry(0.105, 0.11, 8), 0.0, 0.535, -0.04);
-      return mergeSimple([wall, terrace, wingL, wingR, tower, cap]);
+      // Terraced stone stronghold with curtain walls, courtyard halls & pitched-roof keep
+      const wall = makeTranslated(new THREE.BoxGeometry(0.58, 0.075, 0.48), 0, 0.0375, 0);
+      const terrace = makeTranslated(new THREE.BoxGeometry(0.44, 0.11, 0.34), 0, 0.13, -0.02);
+      const wingL = makeTranslated(new THREE.BoxGeometry(0.16, 0.18, 0.20), -0.15, 0.20, -0.05);
+      const roofL = makeTranslated(createPitchedRoofGeo(0.19, 0.23, 0.07), -0.15, 0.29, -0.05);
+      const wingR = makeTranslated(new THREE.BoxGeometry(0.15, 0.15, 0.18), 0.16, 0.185, 0.03);
+      const roofR = makeTranslated(createPitchedRoofGeo(0.18, 0.21, 0.065), 0.16, 0.26, 0.03);
+      const keep = makeTranslated(new THREE.CylinderGeometry(0.085, 0.105, 0.28, 12), 0.0, 0.31, -0.04);
+      const cap = makeTranslated(new THREE.ConeGeometry(0.115, 0.12, 12), 0.0, 0.51, -0.04);
+      return mergeSimple([wall, terrace, wingL, roofL, wingR, roofR, keep, cap]);
     }
     case 'lost': {
-      // Mythic gleaming golden Lost City spire surrounded by minor obelisks.
-      const dais = makeTranslated(new THREE.CylinderGeometry(0.36, 0.42, 0.09, 8), 0, 0.045, 0);
-      const tier = makeTranslated(new THREE.CylinderGeometry(0.24, 0.30, 0.11, 8), 0, 0.145, 0);
-      const spire = makeTranslated(new THREE.OctahedronGeometry(0.20, 0), 0, 0.38, 0, 0.72, 1.55, 0.72);
-      const ob1 = makeTranslated(new THREE.ConeGeometry(0.065, 0.24, 4), 0.26, 0.16, 0.14);
-      const ob2 = makeTranslated(new THREE.ConeGeometry(0.065, 0.24, 4), -0.26, 0.16, -0.14);
-      const ob3 = makeTranslated(new THREE.ConeGeometry(0.065, 0.20, 4), 0.20, 0.14, -0.22);
-      const ob4 = makeTranslated(new THREE.ConeGeometry(0.065, 0.20, 4), -0.20, 0.14, 0.22);
-      return mergeSimple([dais, tier, spire, ob1, ob2, ob3, ob4]);
+      // Mythic gilded sanctuary complex with domed rotunda and flanking obelisks
+      const dais = makeTranslated(new THREE.CylinderGeometry(0.35, 0.40, 0.08, 16), 0, 0.04, 0);
+      const tier = makeTranslated(new THREE.CylinderGeometry(0.24, 0.29, 0.10, 16), 0, 0.13, 0);
+      const drum = makeTranslated(new THREE.CylinderGeometry(0.15, 0.17, 0.14, 16), 0, 0.25, 0);
+      const dome = makeTranslated(new THREE.SphereGeometry(0.15, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), 0, 0.31, 0);
+      const spire = makeTranslated(new THREE.ConeGeometry(0.04, 0.18, 8), 0, 0.52, 0);
+      const ob1 = makeTranslated(new THREE.ConeGeometry(0.05, 0.22, 4), 0.26, 0.15, 0.14);
+      const ob2 = makeTranslated(new THREE.ConeGeometry(0.05, 0.22, 4), -0.26, 0.15, -0.14);
+      const ob3 = makeTranslated(new THREE.ConeGeometry(0.048, 0.19, 4), 0.20, 0.135, -0.22);
+      const ob4 = makeTranslated(new THREE.ConeGeometry(0.048, 0.19, 4), -0.20, 0.135, 0.22);
+      return mergeSimple([dais, tier, drum, dome, spire, ob1, ob2, ob3, ob4]);
     }
   }
 }
@@ -531,10 +550,9 @@ export class WorldProps {
           continue;
         }
         const elev = world.getElevation(x, y);
-        const surfY = getTileSurfaceY(terrain, elev, x, y, false);
 
         if (terrain === TerrainId.FOREST) {
-          const count = coordJitter(x, y, 31) > 0.42 ? 2 : 1;
+          const count = coordJitter(x, y, 31) > 0.38 ? 2 : 1;
           for (let i = 0; i < count; i++) {
             const ox = (coordJitter(x, y, 41 + i * 11) - 0.5) * 0.62;
             const oz = (coordJitter(x, y, 59 + i * 13) - 0.5) * 0.62;
@@ -544,13 +562,16 @@ export class WorldProps {
             // Smooth latitude blend from broadleaf (tropics) to conifer (boreal).
             const coniferProb = Math.max(0, Math.min(1, (absLat - 26) / 22));
             const isConifer = coordJitter(x, y, 131 + i * 23) < coniferProb;
+            const wx = x + 0.5 + ox;
+            const wz = y + 0.5 + oz;
+            const surfY = sampleSmoothTerrainY(world, wx, wz, false);
 
             const inst: TreeInstance = {
               tileX: x,
               tileY: y,
-              worldX: x + 0.5 + ox,
-              worldY: surfY - 0.015,
-              worldZ: y + 0.5 + oz,
+              worldX: wx,
+              worldY: surfY - 0.03,
+              worldZ: wz,
               scale,
               rotY,
               latDeg,
@@ -567,12 +588,15 @@ export class WorldProps {
           const j = coordJitter(x, y, 151);
           const scaleXZ = 0.78 + j * 0.34;
           const scaleY = 0.55 + Math.max(0, elev) * 0.95 + j * 0.25;
+          const wx = x + 0.5 + (coordJitter(x, y, 163) - 0.5) * 0.14;
+          const wz = y + 0.5 + (coordJitter(x, y, 179) - 0.5) * 0.14;
+          const surfY = sampleSmoothTerrainY(world, wx, wz, false);
           this.mountains.push({
             tileX: x,
             tileY: y,
-            worldX: x + 0.5 + (coordJitter(x, y, 163) - 0.5) * 0.14,
-            worldY: surfY - 0.18,
-            worldZ: y + 0.5 + (coordJitter(x, y, 179) - 0.5) * 0.14,
+            worldX: wx,
+            worldY: surfY - 0.36,
+            worldZ: wz,
             scaleX: scaleXZ,
             scaleY,
             scaleZ: scaleXZ * (0.9 + coordJitter(x, y, 191) * 0.2),
@@ -592,8 +616,7 @@ export class WorldProps {
       const style: PropStyle = culture ? culture.propStyle : 'hut';
       const colorHex = culture ? culture.colorHex : 0xb88f5a;
       const scaleFactor = culture ? 0.92 + Math.min(culture.scale, 36) / 68 : 1.0;
-      const elev = world.getElevation(s.x, s.y);
-      const surfY = getTileSurfaceY(TerrainId.VILLAGE, elev, s.x, s.y, false);
+      const surfY = sampleSmoothTerrainY(world, s.x + 0.5, s.y + 0.5, false);
       const isIncaCapital = s.cultureCode === CultureId.INCA_CAPITAL;
       const isLostCity = s.cultureCode === CultureId.LOST_CITY;
       const isMajor =
@@ -656,9 +679,7 @@ export class WorldProps {
     // 3. Gold Mines
     for (let i = 0; i < world.data.goldMines.length; i++) {
       const m = world.data.goldMines[i];
-      const terrain = world.getTerrain(m.x, m.y);
-      const elev = world.getElevation(m.x, m.y);
-      const surfY = getTileSurfaceY(terrain, elev, m.x, m.y, false);
+      const surfY = sampleSmoothTerrainY(world, m.x + 0.5, m.y + 0.5, false);
       this.mines.push({
         tileX: m.x,
         tileY: m.y,
@@ -689,7 +710,7 @@ export class WorldProps {
       }
       const tx = Math.max(0, Math.min(width - 1, Math.floor(st.x)));
       const ty = Math.max(0, Math.min(height - 1, Math.floor(st.y)));
-      const surfY = getTileSurfaceY(world.getTerrain(tx, ty), world.getElevation(tx, ty), tx, ty, false);
+      const surfY = sampleSmoothTerrainY(world, st.x, st.y, false);
       this.beacons.push({
         tileX: tx,
         tileY: ty,
@@ -719,9 +740,9 @@ export class WorldProps {
     });
     const foliageMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.85,
+      roughness: 0.82,
       metalness: 0.02,
-      flatShading: true,
+      flatShading: false,
     });
     const rockMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -737,9 +758,9 @@ export class WorldProps {
     });
     const settlementMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.76,
+      roughness: 0.72,
       metalness: 0.08,
-      flatShading: true,
+      flatShading: false,
     });
     const baseDiscMat = new THREE.MeshStandardMaterial({
       color: 0xccb68c,
@@ -807,26 +828,8 @@ export class WorldProps {
       this.group.add(this.broadTrunkMesh, this.broadCanopyMesh);
     }
 
-    if (this.mountains.length > 0) {
-      const peakGeo = createMountainPeakGeo();
-      const snowGeo = createSnowCapGeo();
-      this.geometries.push(peakGeo, snowGeo);
-      this.mountainMesh = new THREE.InstancedMesh(peakGeo, rockMat, this.mountains.length);
-      this.mountainMesh.castShadow = true;
-      this.mountainMesh.receiveShadow = true;
-      this.snowCapMesh = new THREE.InstancedMesh(snowGeo, snowMat, this.mountains.length);
-      this.snowCapMesh.castShadow = true;
-      this.snowCapMesh.receiveShadow = true;
-      this.group.add(this.mountainMesh, this.snowCapMesh);
-    }
-
-    if (this.allSettlements.length > 0) {
-      const discGeo = makeTranslated(new THREE.CylinderGeometry(0.44, 0.48, 0.045, 8), 0, 0.02, 0);
-      this.geometries.push(discGeo);
-      this.settlementBaseMesh = new THREE.InstancedMesh(discGeo, baseDiscMat, this.allSettlements.length);
-      this.settlementBaseMesh.receiveShadow = true;
-      this.group.add(this.settlementBaseMesh);
-    }
+    // Sculpted heightfield mountains with stratified rock cliffs & alpine snow replace cone crag props.
+    // Flat tan chess-piece base discs are removed so settlements sit directly on the terrain.
 
     for (const [style, list] of this.settlementsByStyle.entries()) {
       const geo = createSettlementGeo(style);
@@ -1112,7 +1115,7 @@ export class WorldProps {
         canopyMesh.setMatrixAt(i, this.dummy.matrix);
 
         const c = getFoliageSeasonalColor(t.latDeg, month, t.jitter, t.isConifer);
-        this.tempColor.setRGB(c.r, c.g, c.b);
+        this.tempColor.setRGB(c.r, c.g, c.b, THREE.SRGBColorSpace);
         canopyMesh.setColorAt(i, this.tempColor);
       }
       trunkMesh.instanceMatrix.needsUpdate = true;
@@ -1143,7 +1146,12 @@ export class WorldProps {
 
         // Warm slate/terracotta tint by latitude
         const warm = Math.max(0, Math.min(1, 1 - (Math.abs(m.latDeg) - 10) / 38));
-        this.tempColor.setRGB(0.49 + warm * 0.14 + m.jitter * 0.05, 0.45 + warm * 0.07 + m.jitter * 0.04, 0.41 + m.jitter * 0.04);
+        this.tempColor.setRGB(
+          0.49 + warm * 0.14 + m.jitter * 0.05,
+          0.45 + warm * 0.07 + m.jitter * 0.04,
+          0.41 + m.jitter * 0.04,
+          THREE.SRGBColorSpace,
+        );
         this.mountainMesh.setColorAt(i, this.tempColor);
 
         // Apex-anchored snow cap grows smoothly downward from peak summit with zero rock poking through.
@@ -1330,14 +1338,12 @@ export class WorldProps {
         continue;
       }
 
-      const terrain = world.getTerrain(tx, ty);
-      const elev = world.getElevation(tx, ty);
-      const surfY = getTileSurfaceY(terrain, elev, tx, ty, false);
+      const surfY = sampleSmoothTerrainY(world, st.x, st.y, false);
       const phase = coordJitter(tx, ty, 313 + i * 7) * Math.PI * 2;
       const rotY = coordJitter(tx, ty, 347 + i * 11) * Math.PI * 2;
 
       if (st.kind === 'SHIP') {
-        const seaY = Math.max(surfY, -0.02) + 0.015;
+        const seaY = Math.max(surfY, OCEAN_BASE_Y) + 0.015;
         const unprotectedWarning =
           (st.unattendedWeeks ?? 0) >= SHIP_WARN_UNATTENDED_WEEKS &&
           !isTileProtectedByMission(world, st.x, st.y);
@@ -1771,7 +1777,7 @@ export class WorldProps {
 
       const tx = Math.max(0, Math.min(width - 1, Math.floor(site.x)));
       const ty = Math.max(0, Math.min(height - 1, Math.floor(site.y)));
-      const surfY = getTileSurfaceY(world.getTerrain(tx, ty), world.getElevation(tx, ty), tx, ty, false);
+      const surfY = sampleSmoothTerrainY(world, site.x, site.y, false);
       const isEmerald = site.kind === 'botanical_site' || site.kind === 'ancient_cairn';
       const primaryColor = isEmerald ? 0x45d9a8 : 0xeab94b;
       const emissiveColor = isEmerald ? 0x127858 : 0x8f5f0c;
@@ -1931,15 +1937,15 @@ export class WorldProps {
       const bx = Math.max(0, Math.min(width - 1, Math.floor(hb.x)));
       const by = Math.max(0, Math.min(height - 1, Math.floor(hb.y)));
 
-      const surfA = Math.max(0.05, getTileSurfaceY(world.getTerrain(ax, ay), world.getElevation(ax, ay), ax, ay, false));
-      const surfB = Math.max(0.05, getTileSurfaceY(world.getTerrain(bx, by), world.getElevation(bx, by), bx, by, false));
+      const surfA = Math.max(0.05, sampleSmoothTerrainY(world, ha.x, ha.y, false));
+      const surfB = Math.max(0.05, sampleSmoothTerrainY(world, hb.x, hb.y, false));
 
       const wrapDx = world.data.wrapX
         ? ((hb.x - ha.x + width * 1.5) % width) - width * 0.5
         : hb.x - ha.x;
-      const mx = Math.max(0, Math.min(width - 1, Math.floor(((ha.x + wrapDx * 0.5) % width + width) % width)));
-      const my = Math.max(0, Math.min(height - 1, Math.floor((ha.y + hb.y) * 0.5)));
-      const surfMid = Math.max(0.05, getTileSurfaceY(world.getTerrain(mx, my), world.getElevation(mx, my), mx, my, false));
+      const mx = ((ha.x + wrapDx * 0.5) % width + width) % width;
+      const my = Math.max(0, Math.min(height - 1, (ha.y + hb.y) * 0.5));
+      const surfMid = Math.max(0.05, sampleSmoothTerrainY(world, mx, my, false));
 
       const dist = hubDistance(world, ha, hb);
       const apexBoost = Math.min(7.5, Math.max(1.3, dist * 0.14));
@@ -2460,16 +2466,7 @@ export class WorldProps {
 
     for (let i = 0; i < sites.length; i++) {
       const site = sites[i];
-      const surfY = Math.max(
-        0.04,
-        getTileSurfaceY(
-          world.getTerrain(site.x, site.y),
-          world.getElevation(site.x, site.y),
-          site.x,
-          site.y,
-          false,
-        ),
-      );
+      const surfY = Math.max(0.04, sampleSmoothTerrainY(world, site.x + 0.5, site.y + 0.5, bathymetryLens));
       const liftY = site.submerged && bathymetryLens ? Math.max(surfY, 0.2) : surfY;
 
       const grp = new THREE.Group();

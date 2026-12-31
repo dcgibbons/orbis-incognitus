@@ -98,6 +98,8 @@ import { TitleScreen } from './engine/ui/titleScreen.ts';
 import { TransferModal } from './engine/ui/transferModal.ts';
 import { VillageBar } from './engine/ui/villageBar.ts';
 import { WaterfrontBar } from './engine/ui/waterfrontBar.ts';
+import { IllustratedPortStage } from './engine/ui/portStage.ts';
+import { IllustratedVillageStage } from './engine/ui/villageStage.ts';
 import { WorldCalloutOverlay } from './engine/ui/worldCallouts.ts';
 import { WorldMap } from './engine/world/worldMap.ts';
 import {
@@ -280,6 +282,8 @@ async function bootstrap(): Promise<void> {
   let titleScreen: TitleScreen;
   let villageBar: VillageBar;
   let waterfrontBar: WaterfrontBar;
+  let portStage: IllustratedPortStage;
+  let villageStage: IllustratedVillageStage;
   let input: InputController;
   let wasPausedBeforeModal = false;
   let wasPausedBeforeVillage = false;
@@ -302,6 +306,85 @@ async function bootstrap(): Promise<void> {
   waterfront.resetAtBuilding('palace');
   renderer.setSceneMode('europe');
   renderer.updateWaterfrontScene(waterfront.state, 0);
+
+  const enterWaterfrontBuilding = (id: WaterfrontBuildingId): void => {
+    audio.unlock();
+    if (isModernEpisode(activeEpisodeId) && colonialPort) {
+      if (id === 'ship') {
+        audio.playSteamWhistle();
+        waterfrontBar.close();
+        setSceneMode('overworld');
+        restorePauseAfterModal();
+        maybeShowTip(
+          activeEpisodeId === 'before-the-ice' ? 'ep3_sonar_pulse' : 'ep2_pack_and_bearings',
+        );
+        syncHud();
+        return;
+      }
+      if (id === 'home') {
+        restAtColonialHarborInn();
+        return;
+      }
+      colonialPort.resetAtBuilding(id);
+      portModal.open(
+        id === 'outfit'
+          ? 'trade'
+          : id === 'pub'
+            ? 'travel'
+            : activeEpisodeId === 'before-the-ice' && id === 'palace'
+              ? 'dossier'
+              : 'save',
+      );
+      syncHud();
+      return;
+    }
+    lastEuropeBuilding = id;
+    openEuropeModal(id);
+  };
+
+  portStage = new IllustratedPortStage(canvasHost, {
+    onWalkToBuilding: (id) => {
+      audio.unlock();
+      getActiveWaterfront().moveToBuilding(id);
+    },
+    onEnterBuilding: (id) => enterWaterfrontBuilding(id),
+    onClickPromenade: (x, z) => {
+      audio.unlock();
+      if (!isAnyModalOpen()) {
+        getActiveWaterfront().setTarget(x, z);
+      }
+    },
+  });
+  portStage.setVisible(true);
+  portStage.sync(waterfront.state, 0, false);
+
+  villageStage = new IllustratedVillageStage(canvasHost, {
+    onClickFloor: (x, z) => {
+      audio.unlock();
+      if (isAnyModalOpen() || sceneMode !== 'village' || !activeVillage) return;
+      if (expedition.isDemoMode()) {
+        expedition.setDemoMode(false);
+        observerVillagePhase = null;
+        observerVillageTimer = 0;
+        hud.showToast('MANUAL CONTROL', 'Observer demo ended — helm is yours.', 'discovery');
+      }
+      activeVillage.setTarget(x, z);
+    },
+  });
+
+  const onPortDoorwayKeyDown = (ev: KeyboardEvent): void => {
+    if (sceneMode !== 'europe' || isAnyModalOpen()) return;
+    if (ev.key === 'Enter' || ev.key === 'e' || ev.key === 'E') {
+      const target = ev.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      const nearby = getActiveWaterfront().state.nearbyBuilding;
+      if (nearby) {
+        ev.preventDefault();
+        enterWaterfrontBuilding(nearby);
+      }
+    }
+  };
+  window.addEventListener('keydown', onPortDoorwayKeyDown);
 
   const isAnyModalOpen = (): boolean =>
     titleScreen.isOpen() ||
@@ -340,9 +423,15 @@ async function bootstrap(): Promise<void> {
     }
     if (next !== 'village') {
       villageBar?.close();
+      villageStage?.setVisible(false);
+    } else {
+      villageStage?.setVisible(true);
     }
     if (next !== 'europe') {
       waterfrontBar?.close();
+      portStage?.setVisible(false);
+    } else {
+      portStage?.setVisible(true);
     }
     if (next !== 'overworld') {
       mapTooltip?.hide();
@@ -3908,11 +3997,13 @@ async function bootstrap(): Promise<void> {
           audio.playMoveStep('land');
         }
       }
-      renderer.updateVillageScene(activeVillage.state, interiorElapsed);
-      renderer.render(dt);
       if (activeVillage.state.exited) {
         closeVillageScene(activeVillage.state.retreated);
       } else {
+        if (sceneMode === 'village' && activeVillage) {
+          villageStage.setVisible(true);
+          villageStage.sync(activeVillage.state, activeEpisodeId, interiorElapsed, !modalOpen);
+        }
         lastVillageHudPush += dt;
         if (lastVillageHudPush >= 0.1) {
           lastVillageHudPush = 0;
@@ -3974,28 +4065,14 @@ async function bootstrap(): Promise<void> {
             }
           }
         } else if (entered) {
-          if (isModernEpisode(activeEpisodeId) && colonialPort) {
-            if (entered === 'ship') {
-              audio.playSteamWhistle();
-              waterfrontBar.close();
-              setSceneMode('overworld');
-              restorePauseAfterModal();
-              syncHud();
-            } else if (entered === 'home') {
-              restAtColonialHarborInn();
-            } else {
-              colonialPort.resetAtBuilding(entered);
-              portModal.open(entered === 'outfit' ? 'trade' : entered === 'pub' ? 'travel' : 'save');
-              syncHud();
-            }
-          } else {
-            lastEuropeBuilding = entered;
-            openEuropeModal(entered);
-          }
+          enterWaterfrontBuilding(entered);
         }
       }
-      renderer.updateWaterfrontScene(wf.state, interiorElapsed);
-      waterfrontBar.update(wf.state);
+      if (sceneMode === 'europe') {
+        portStage.setVisible(true);
+        portStage.sync(wf.state, interiorElapsed, !titleScreen.isOpen() && !modalOpen);
+        waterfrontBar.update(wf.state);
+      }
       renderer.render(dt);
     }
 
@@ -4018,6 +4095,9 @@ async function bootstrap(): Promise<void> {
     expeditionEndModal.dispose();
     portModal.dispose();
     packModal.dispose();
+    window.removeEventListener('keydown', onPortDoorwayKeyDown);
+    portStage.dispose();
+    villageStage.dispose();
     waterfrontBar.dispose();
     villageBar.dispose();
     europeModal.dispose();

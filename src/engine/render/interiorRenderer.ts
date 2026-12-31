@@ -9,7 +9,103 @@ import type {
   WaterfrontBuildingId,
   WaterfrontState,
 } from '../types.ts';
+import {
+  animateArticulatedCharacter,
+  buildArticulatedExplorer,
+  buildArticulatedVillager,
+  createBillowingSailGeometry,
+  createLoftedHullGeometry,
+  normalizeCharacterEra,
+} from './characterMesh.ts';
+import type { ArticulatedCharacter, ArticulatedVillager, CharacterEra } from './characterMesh.ts';
 import { PALETTE } from './palette.ts';
+
+/** Extruded modern pitched gable roof with overhanging eaves & ridge beam. */
+function createPitchedRoofGeometry(width: number, depth: number, height: number): THREE.BufferGeometry {
+  const hw = width * 0.5;
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw, 0);
+  shape.lineTo(0, height);
+  shape.lineTo(hw, 0);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: 0.04,
+    bevelSize: 0.03,
+    bevelSegments: 1,
+  });
+  geo.translate(0, 0, -depth * 0.5);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Recessed framed window with warm interior glow, sill & optional timber shutters. */
+function addFramedWindow(
+  parent: THREE.Group,
+  res: ReturnType<typeof createResourceTracker>,
+  x: number,
+  y: number,
+  z: number,
+  rotY: number,
+  w = 0.52,
+  h = 0.64,
+  frameMat: THREE.Material,
+  glowMat: THREE.Material,
+  shutterMat?: THREE.Material,
+): void {
+  const wg = new THREE.Group();
+  wg.position.set(x, y, z);
+  wg.rotation.y = rotY;
+  const pane = new THREE.Mesh(res.geo(new THREE.BoxGeometry(w, h, 0.06)), glowMat);
+  const mullionV = new THREE.Mesh(res.geo(new THREE.BoxGeometry(0.045, h + 0.04, 0.09)), frameMat);
+  const mullionH = new THREE.Mesh(res.geo(new THREE.BoxGeometry(w + 0.04, 0.045, 0.09)), frameMat);
+  const sill = new THREE.Mesh(res.geo(new THREE.BoxGeometry(w + 0.14, 0.075, 0.15)), frameMat);
+  sill.position.y = -h * 0.5 - 0.02;
+  const lintel = new THREE.Mesh(res.geo(new THREE.BoxGeometry(w + 0.14, 0.07, 0.13)), frameMat);
+  lintel.position.y = h * 0.5 + 0.02;
+  wg.add(pane, mullionV, mullionH, sill, lintel);
+  if (shutterMat) {
+    for (const s of [-1, 1]) {
+      const sh = new THREE.Mesh(res.geo(new THREE.BoxGeometry(0.18, h, 0.05)), shutterMat);
+      sh.position.set(s * (w * 0.5 + 0.11), 0, 0.03);
+      wg.add(sh);
+    }
+  }
+  parent.add(wg);
+}
+
+/** Dockside crates, wooden barrels & rope coil clutter for lived-in harbor realism. */
+function addDockClutter(
+  parent: THREE.Group,
+  res: ReturnType<typeof createResourceTracker>,
+  x: number,
+  z: number,
+  woodMat: THREE.Material,
+  ironMat: THREE.Material,
+  ropeMat: THREE.Material,
+): void {
+  const cg = new THREE.Group();
+  cg.position.set(x, 0, z);
+  const barrel1 = new THREE.Mesh(res.geo(new THREE.CylinderGeometry(0.24, 0.22, 0.58, 12)), woodMat);
+  barrel1.position.set(0, 0.29, 0);
+  barrel1.castShadow = true;
+  const hoop1 = new THREE.Mesh(res.geo(new THREE.TorusGeometry(0.238, 0.018, 6, 12)), ironMat);
+  hoop1.rotation.x = Math.PI / 2;
+  hoop1.position.set(0, 0.42, 0);
+  const barrel2 = new THREE.Mesh(res.geo(new THREE.CylinderGeometry(0.22, 0.20, 0.52, 12)), woodMat);
+  barrel2.position.set(0.46, 0.26, 0.18);
+  barrel2.castShadow = true;
+  const crate = new THREE.Mesh(res.geo(new THREE.BoxGeometry(0.62, 0.48, 0.54)), woodMat);
+  crate.position.set(-0.56, 0.24, 0.14);
+  crate.rotation.y = 0.24;
+  crate.castShadow = true;
+  const rope = new THREE.Mesh(res.geo(new THREE.TorusGeometry(0.20, 0.06, 8, 14)), ropeMat);
+  rope.rotation.x = Math.PI / 2;
+  rope.position.set(0.22, 0.06, -0.36);
+  cg.add(barrel1, hoop1, barrel2, crate, rope);
+  parent.add(cg);
+}
 
 function normalizeAngleDelta(from: number, to: number): number {
   let d = to - from;
@@ -523,31 +619,27 @@ function buildHarborSteamboat(tracker: ReturnType<typeof createResourceTracker>)
     new THREE.MeshStandardMaterial({ color: 0xc2382c, roughness: 0.6, side: THREE.DoubleSide }),
   );
 
-  // Black iron hull with waterline red anti-fouling stripe
-  const lowerHull = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(4.1, 0.28, 1.48)), redTrimMat);
-  lowerHull.position.set(0, 0.08, 0);
-  const hull = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(4.2, 0.66, 1.54)), hullMat);
-  hull.position.set(0, 0.52, 0);
+  // Black lofted iron hull with waterline red anti-fouling stripe
+  const lowerHull = new THREE.Mesh(
+    tracker.geo(createLoftedHullGeometry({ length: 4.9, beam: 1.56, depth: 0.30, sternWidth: 0.78, bowSharpness: 0.85, bevelThickness: 0.04, bevelSize: 0.04 })),
+    redTrimMat,
+  );
+  lowerHull.position.set(0.15, -0.04, 0);
+  const hull = new THREE.Mesh(
+    tracker.geo(createLoftedHullGeometry({ length: 5.0, beam: 1.62, depth: 0.66, sternWidth: 0.80, bowSharpness: 0.88, bevelThickness: 0.08, bevelSize: 0.06 })),
+    hullMat,
+  );
+  hull.position.set(0.15, 0.22, 0);
   hull.castShadow = true;
   hull.receiveShadow = true;
   group.add(lowerHull, hull);
 
-  // Tapered iron bow & rounded stern counter
-  const prowGeo = tracker.geo(new THREE.ConeGeometry(0.95, 1.45, 4));
-  prowGeo.rotateZ(-Math.PI / 2);
-  prowGeo.rotateX(Math.PI / 4);
-  const prow = new THREE.Mesh(prowGeo, hullMat);
-  prow.position.set(2.8, 0.48, 0);
-  prow.scale.set(1, 0.68, 0.92);
-  prow.castShadow = true;
-  const stern = new THREE.Mesh(tracker.geo(new THREE.CylinderGeometry(0.75, 0.68, 0.66, 10)), hullMat);
-  stern.position.set(-2.1, 0.52, 0);
-  stern.castShadow = true;
-  group.add(prow, stern);
-
-  // Brass gunwale trim along hull top
-  const trim = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(4.28, 0.07, 1.6)), brassMat);
-  trim.position.set(0, 0.87, 0);
+  // Brass gunwale trim along curved hull top
+  const trim = new THREE.Mesh(
+    tracker.geo(createLoftedHullGeometry({ length: 5.08, beam: 1.68, depth: 0.08, sternWidth: 0.80, bowSharpness: 0.88, bevelThickness: 0.015, bevelSize: 0.02 })),
+    brassMat,
+  );
+  trim.position.set(0.15, 0.84, 0);
   group.add(trim);
 
   // White upper passenger cabin deck
@@ -640,128 +732,6 @@ function buildHarborSteamboat(tracker: ReturnType<typeof createResourceTracker>)
   return { group, pennant, puffs };
 }
 
-/** Builds a stylized conquistador expedition token with fluttering pennant matching overworld Style A. */
-function buildPlayerToken(tracker: ReturnType<typeof createResourceTracker>): {
-  root: THREE.Group;
-  body: THREE.Group;
-  banner: THREE.Mesh;
-  ring: THREE.Mesh;
-} {
-  const root = new THREE.Group();
-  const body = new THREE.Group();
-  root.add(body);
-
-  const baseMat = tracker.mat(
-    new THREE.MeshStandardMaterial({
-      color: PALETTE.BRASS_BRIGHT,
-      roughness: 0.34,
-      metalness: 0.78,
-      flatShading: true,
-    }),
-  );
-  const cloakMat = tracker.mat(
-    new THREE.MeshStandardMaterial({
-      color: PALETTE.EXPLORER_CLOAK,
-      roughness: 0.78,
-      flatShading: true,
-    }),
-  );
-  const steelMat = tracker.mat(
-    new THREE.MeshStandardMaterial({
-      color: PALETTE.EXPLORER_METAL,
-      roughness: 0.32,
-      metalness: 0.8,
-      flatShading: true,
-    }),
-  );
-  const skinMat = tracker.mat(
-    new THREE.MeshStandardMaterial({
-      color: 0xe6c199,
-      roughness: 0.85,
-    }),
-  );
-  const woodMat = tracker.mat(
-    new THREE.MeshStandardMaterial({
-      color: PALETTE.CARAVEL_HULL,
-      roughness: 0.86,
-    }),
-  );
-  const flagMat = tracker.mat(
-    new THREE.MeshStandardMaterial({
-      color: PALETTE.CARAVEL_FLAG,
-      roughness: 0.62,
-      side: THREE.DoubleSide,
-    }),
-  );
-
-  // Brass standing plinth
-  const plinth = new THREE.Mesh(tracker.geo(new THREE.CylinderGeometry(0.42, 0.48, 0.08, 16)), baseMat);
-  plinth.position.y = 0.04;
-  plinth.castShadow = true;
-  plinth.receiveShadow = true;
-  body.add(plinth);
-
-  // Conquistador torso & cloak
-  const torso = new THREE.Mesh(tracker.geo(new THREE.ConeGeometry(0.24, 0.68, 8)), cloakMat);
-  torso.position.set(0.06, 0.42, 0);
-  torso.castShadow = true;
-  body.add(torso);
-
-  // Breastplate band
-  const cuirass = new THREE.Mesh(tracker.geo(new THREE.CylinderGeometry(0.16, 0.19, 0.22, 8)), steelMat);
-  cuirass.position.set(0.06, 0.52, 0);
-  body.add(cuirass);
-
-  const head = new THREE.Mesh(tracker.geo(new THREE.SphereGeometry(0.145, 8, 7)), skinMat);
-  head.position.set(0.06, 0.82, 0);
-  head.castShadow = true;
-  body.add(head);
-
-  // Iconic Morion helmet brim & crest
-  const brim = new THREE.Mesh(tracker.geo(new THREE.CylinderGeometry(0.20, 0.21, 0.04, 8)), steelMat);
-  brim.position.set(0.06, 0.90, 0);
-  brim.scale.set(1.25, 1, 0.92);
-  const helm = new THREE.Mesh(tracker.geo(new THREE.SphereGeometry(0.145, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.55)), steelMat);
-  helm.position.set(0.06, 0.90, 0);
-  const crest = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(0.24, 0.11, 0.04)), steelMat);
-  crest.position.set(0.06, 1.03, 0);
-  body.add(brim, helm, crest);
-
-  // Expedition banner pole + crimson pennant
-  const pole = new THREE.Mesh(tracker.geo(new THREE.CylinderGeometry(0.03, 0.036, 1.75, 6)), woodMat);
-  pole.position.set(-0.20, 0.92, -0.16);
-  pole.castShadow = true;
-  body.add(pole);
-
-  const finial = new THREE.Mesh(tracker.geo(new THREE.OctahedronGeometry(0.08, 0)), baseMat);
-  finial.position.set(-0.20, 1.84, -0.16);
-  body.add(finial);
-
-  const bannerGeo = tracker.geo(new THREE.PlaneGeometry(0.62, 0.32, 3, 1));
-  bannerGeo.translate(-0.31, 0, 0);
-  const banner = new THREE.Mesh(bannerGeo, flagMat);
-  banner.position.set(-0.20, 1.56, -0.16);
-  body.add(banner);
-
-  // Subtle brass foot selection ring
-  const ringGeo = tracker.geo(new THREE.RingGeometry(0.54, 0.67, 28));
-  ringGeo.rotateX(-Math.PI / 2);
-  const ringMat = tracker.mat(
-    new THREE.MeshBasicMaterial({
-      color: PALETTE.BRASS_BRIGHT,
-      transparent: true,
-      opacity: 0.85,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    }),
-  );
-  const ring = new THREE.Mesh(ringGeo, ringMat);
-  ring.position.y = 0.028;
-  root.add(ring);
-
-  return { root, body, banner, ring };
-}
-
 /** Builds a small stylized waypoint target marker on the interior floor. */
 function buildWaypointMarker(tracker: ReturnType<typeof createResourceTracker>): {
   group: THREE.Group;
@@ -791,10 +761,9 @@ function buildWaypointMarker(tracker: ReturnType<typeof createResourceTracker>):
     new THREE.MeshStandardMaterial({
       color: PALETTE.WAYPOINT_GOLD,
       emissive: 0xb67212,
-      emissiveIntensity: 0.55,
+      emissiveIntensity: 0.65,
       roughness: 0.25,
-      metalness: 0.8,
-      flatShading: true,
+      metalness: 0.84,
     }),
   );
   const pin = new THREE.Mesh(pinGeo, pinMat);
@@ -803,134 +772,196 @@ function buildWaypointMarker(tracker: ReturnType<typeof createResourceTracker>):
   return { group, ring, pin };
 }
 
-/** Builds a moored Style A Spanish caravel for the harbor pier. */
+/** Builds a sculpted 1920s oceanographic research steamer for London Quay. */
+function buildHarborResearchSteamer(tracker: ReturnType<typeof createResourceTracker>): {
+  group: THREE.Group;
+  pennant: THREE.Mesh;
+  puffs: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; phase: number; baseY: number }>;
+} {
+  const group = new THREE.Group();
+  const steelMat = tracker.mat(new THREE.MeshStandardMaterial({ color: 0x22303c, roughness: 0.44, metalness: 0.62 }));
+  const redTrimMat = tracker.mat(new THREE.MeshStandardMaterial({ color: 0xad3326, roughness: 0.58 }));
+  const teakMat = tracker.mat(new THREE.MeshStandardMaterial({ color: 0x8d6e4c, roughness: 0.78 }));
+  const whiteMat = tracker.mat(new THREE.MeshStandardMaterial({ color: 0xf4f0e7, roughness: 0.56 }));
+  const glassMat = tracker.mat(new THREE.MeshStandardMaterial({ color: 0x203948, roughness: 0.12, metalness: 0.88 }));
+  const ochreMat = tracker.mat(new THREE.MeshStandardMaterial({ color: 0xd9a13b, roughness: 0.38, metalness: 0.5 }));
+  const brassMat = tracker.mat(new THREE.MeshStandardMaterial({ color: 0xffd778, emissive: 0xffb848, emissiveIntensity: 0.9, roughness: 0.22, metalness: 0.85 }));
+  const flagMat = tracker.mat(new THREE.MeshStandardMaterial({ color: 0x2d8a8a, roughness: 0.6, side: THREE.DoubleSide }));
+
+  const lowerHull = new THREE.Mesh(
+    tracker.geo(createLoftedHullGeometry({ length: 5.5, beam: 1.66, depth: 0.34, sternWidth: 0.78, bowSharpness: 0.9, bevelThickness: 0.05, bevelSize: 0.04 })),
+    redTrimMat,
+  );
+  lowerHull.position.set(0.15, -0.05, 0);
+  const hull = new THREE.Mesh(
+    tracker.geo(createLoftedHullGeometry({ length: 5.6, beam: 1.72, depth: 0.76, sternWidth: 0.8, bowSharpness: 0.92, bevelThickness: 0.09, bevelSize: 0.06 })),
+    steelMat,
+  );
+  hull.position.set(0.15, 0.26, 0);
+  hull.castShadow = true;
+  hull.receiveShadow = true;
+  const deck = new THREE.Mesh(
+    tracker.geo(createLoftedHullGeometry({ length: 5.2, beam: 1.48, depth: 0.10, sternWidth: 0.78, bowSharpness: 0.86, bevelThickness: 0.02, bevelSize: 0.02 })),
+    teakMat,
+  );
+  deck.position.set(0.15, 0.96, 0);
+  group.add(lowerHull, hull, deck);
+
+  // Glowing brass portholes along both sides
+  const portGeo = tracker.geo(new THREE.CylinderGeometry(0.085, 0.085, 0.06, 10));
+  portGeo.rotateX(Math.PI / 2);
+  for (const px of [-1.5, -0.8, -0.1, 0.6, 1.3]) {
+    for (const side of [-1, 1]) {
+      const p = new THREE.Mesh(portGeo, brassMat);
+      p.position.set(px, 0.66, side * 0.86);
+      group.add(p);
+    }
+  }
+
+  // Stepped white deckhouse + glazed bridge
+  const lower = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(2.55, 0.62, 1.22)), whiteMat);
+  lower.position.set(-0.15, 1.34, 0);
+  lower.castShadow = true;
+  const upper = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(1.55, 0.52, 1.06)), whiteMat);
+  upper.position.set(0.25, 1.88, 0);
+  upper.castShadow = true;
+  const bridge = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(0.86, 0.54, 1.28)), whiteMat);
+  bridge.position.set(0.68, 2.34, 0);
+  bridge.castShadow = true;
+  const bridgeWin = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(0.90, 0.24, 1.32)), glassMat);
+  bridgeWin.position.set(0.70, 2.38, 0);
+  group.add(lower, upper, bridge, bridgeWin);
+
+  // Twin lifeboats on davits
+  const boatGeo = tracker.geo(
+    createLoftedHullGeometry({ length: 1.05, beam: 0.36, depth: 0.20, sternWidth: 0.6, bowSharpness: 0.9, bevelThickness: 0.03, bevelSize: 0.03 }),
+  );
+  for (const side of [-1, 1]) {
+    const boat = new THREE.Mesh(boatGeo, whiteMat);
+    boat.position.set(-0.62, 1.66, side * 0.72);
+    boat.castShadow = true;
+    group.add(boat);
+  }
+
+  // Ochre tapered smokestack + black cap + puffs
+  const funnel = new THREE.Mesh(tracker.geo(new THREE.CylinderGeometry(0.24, 0.31, 1.48, 16)), ochreMat);
+  funnel.position.set(-0.48, 2.68, 0);
+  funnel.castShadow = true;
+  const cap = new THREE.Mesh(tracker.geo(new THREE.CylinderGeometry(0.255, 0.255, 0.26, 16)), steelMat);
+  cap.position.set(-0.48, 3.38, 0);
+  group.add(funnel, cap);
+
+  const puffs: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; phase: number; baseY: number }> = [];
+  for (let i = 0; i < 4; i++) {
+    const mat = tracker.mat(new THREE.MeshBasicMaterial({ color: 0xf4f0e8, transparent: true, opacity: 0.45, depthWrite: false }));
+    const mesh = new THREE.Mesh(tracker.geo(new THREE.IcosahedronGeometry(0.22, 1)), mat);
+    mesh.position.set(-0.48, 3.65, 0);
+    group.add(mesh);
+    puffs.push({ mesh, mat, phase: i * 0.25, baseY: 3.55 });
+  }
+
+  // Aft A-frame diving gantry + bow mast & pennant
+  for (const side of [-1, 1]) {
+    const leg = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(0.14, 1.38, 0.14)), ochreMat);
+    leg.position.set(-2.1, 1.62, side * 0.42);
+    leg.rotation.z = 0.22;
+    group.add(leg);
+  }
+  const bar = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(0.18, 0.18, 1.04)), ochreMat);
+  bar.position.set(-2.26, 2.24, 0);
+  const mast = new THREE.Mesh(tracker.geo(new THREE.CylinderGeometry(0.04, 0.06, 2.1, 8)), steelMat);
+  mast.position.set(1.95, 2.02, 0);
+  const penGeo = tracker.geo(new THREE.PlaneGeometry(0.86, 0.28, 3, 1));
+  penGeo.translate(-0.43, 0, 0);
+  const pennant = new THREE.Mesh(penGeo, flagMat);
+  pennant.position.set(1.95, 2.94, 0);
+  group.add(bar, mast, pennant);
+
+  return { group, pennant, puffs };
+}
+
+/** Builds a moored sculpted Spanish caravel with lofted hull & billowing sails for Seville harbor. */
 function buildHarborCaravel(tracker: ReturnType<typeof createResourceTracker>): {
   group: THREE.Group;
   pennant: THREE.Mesh;
 } {
   const group = new THREE.Group();
 
-  const hullMat = tracker.mat(
-    new THREE.MeshStandardMaterial({ color: PALETTE.CARAVEL_HULL, roughness: 0.78, flatShading: true }),
-  );
-  const trimMat = tracker.mat(
-    new THREE.MeshStandardMaterial({ color: PALETTE.CARAVEL_TRIM, roughness: 0.72, flatShading: true }),
-  );
-  const sailMat = tracker.mat(
-    new THREE.MeshStandardMaterial({
-      color: PALETTE.CARAVEL_SAIL,
-      roughness: 0.88,
-      side: THREE.DoubleSide,
-      flatShading: true,
-    }),
-  );
-  const flagMat = tracker.mat(
-    new THREE.MeshStandardMaterial({
-      color: PALETTE.CARAVEL_FLAG,
-      roughness: 0.65,
-      side: THREE.DoubleSide,
-    }),
-  );
-  const lanternMat = tracker.mat(
-    new THREE.MeshStandardMaterial({
-      color: PALETTE.LANTERN_GLOW,
-      emissive: 0xffb338,
-      emissiveIntensity: 1.2,
-    }),
-  );
+  const hullMat = tracker.mat(new THREE.MeshStandardMaterial({ color: 0x623a1f, roughness: 0.68, metalness: 0.08 }));
+  const deckMat = tracker.mat(new THREE.MeshStandardMaterial({ color: 0xa67c4e, roughness: 0.80 }));
+  const trimMat = tracker.mat(new THREE.MeshStandardMaterial({ color: 0x452815, roughness: 0.62, metalness: 0.14 }));
+  const sailMat = tracker.mat(new THREE.MeshStandardMaterial({ color: 0xf6eedb, roughness: 0.88, side: THREE.DoubleSide }));
+  const flagMat = tracker.mat(new THREE.MeshStandardMaterial({ color: PALETTE.CARAVEL_FLAG, roughness: 0.65, side: THREE.DoubleSide }));
+  const lanternMat = tracker.mat(new THREE.MeshStandardMaterial({ color: PALETTE.LANTERN_GLOW, emissive: 0xffb338, emissiveIntensity: 1.8 }));
 
-  const hull = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(3.2, 0.78, 1.32)), hullMat);
-  hull.position.set(0, 0.34, 0);
+  const hull = new THREE.Mesh(
+    tracker.geo(createLoftedHullGeometry({ length: 4.15, beam: 1.54, depth: 0.78, sternWidth: 0.78, bowSharpness: 0.8, bevelThickness: 0.08, bevelSize: 0.06 })),
+    hullMat,
+  );
+  hull.position.set(0.1, 0.04, 0);
   hull.castShadow = true;
   hull.receiveShadow = true;
-  group.add(hull);
-
-  const prowGeo = tracker.geo(new THREE.ConeGeometry(0.84, 1.25, 4));
-  prowGeo.rotateZ(-Math.PI / 2);
-  prowGeo.rotateX(Math.PI / 4);
-  const prow = new THREE.Mesh(prowGeo, hullMat);
-  prow.position.set(2.05, 0.42, 0);
-  prow.scale.set(1, 0.78, 0.94);
-  prow.castShadow = true;
-  group.add(prow);
-
-  const stern = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(1.18, 0.62, 1.24)), trimMat);
-  stern.position.set(-1.05, 0.94, 0);
+  const deck = new THREE.Mesh(
+    tracker.geo(createLoftedHullGeometry({ length: 3.7, beam: 1.28, depth: 0.12, sternWidth: 0.78, bowSharpness: 0.76, bevelThickness: 0.02, bevelSize: 0.02 })),
+    deckMat,
+  );
+  deck.position.set(0.08, 0.76, 0);
+  const stern = new THREE.Mesh(
+    tracker.geo(createLoftedHullGeometry({ length: 1.55, beam: 1.32, depth: 0.62, sternWidth: 0.88, bowSharpness: 0.15, bevelThickness: 0.05, bevelSize: 0.04 })),
+    trimMat,
+  );
+  stern.position.set(-1.18, 0.82, 0);
   stern.castShadow = true;
-  group.add(stern);
+  group.add(hull, deck, stern);
 
-  const fore = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(0.84, 0.34, 1.12)), trimMat);
-  fore.position.set(1.1, 0.82, 0);
-  group.add(fore);
-
-  const spritGeo = tracker.geo(new THREE.CylinderGeometry(0.055, 0.08, 1.5, 6));
+  const spritGeo = tracker.geo(new THREE.CylinderGeometry(0.055, 0.08, 1.55, 8));
   spritGeo.rotateZ(-Math.PI * 0.39);
   const sprit = new THREE.Mesh(spritGeo, trimMat);
-  sprit.position.set(2.4, 0.96, 0);
-  group.add(sprit);
-
-  const mainMast = new THREE.Mesh(tracker.geo(new THREE.CylinderGeometry(0.08, 0.11, 3.6, 7)), trimMat);
-  mainMast.position.set(0.18, 2.32, 0);
+  sprit.position.set(2.45, 1.02, 0);
+  const mainMast = new THREE.Mesh(tracker.geo(new THREE.CylinderGeometry(0.08, 0.11, 3.75, 10)), trimMat);
+  mainMast.position.set(0.18, 2.38, 0);
   mainMast.castShadow = true;
-  group.add(mainMast);
+  const mizzenMast = new THREE.Mesh(tracker.geo(new THREE.CylinderGeometry(0.06, 0.085, 2.5, 8)), trimMat);
+  mizzenMast.position.set(-1.05, 2.08, 0);
+  group.add(sprit, mainMast, mizzenMast);
 
-  const mizzenMast = new THREE.Mesh(tracker.geo(new THREE.CylinderGeometry(0.06, 0.085, 2.4, 6)), trimMat);
-  mizzenMast.position.set(-1.05, 2.02, 0);
-  group.add(mizzenMast);
-
-  // Main sail billowing slightly
-  const mainSailGeo = tracker.geo(
-    new THREE.CylinderGeometry(1.25, 1.25, 2.05, 10, 1, true, -Math.PI * 0.36, Math.PI * 0.72),
-  );
-  mainSailGeo.rotateZ(Math.PI / 2);
-  mainSailGeo.rotateY(Math.PI / 2);
-  const mainSail = new THREE.Mesh(mainSailGeo, sailMat);
-  mainSail.position.set(0.42, 2.52, 0);
-  mainSail.scale.set(0.45, 0.95, 1);
+  const mainSail = new THREE.Mesh(tracker.geo(createBillowingSailGeometry(2.15, 1.75, 0.56)), sailMat);
+  mainSail.position.set(0.30, 2.48, 0);
   mainSail.castShadow = true;
-  group.add(mainSail);
+  const topSail = new THREE.Mesh(tracker.geo(createBillowingSailGeometry(1.30, 0.82, 0.32)), sailMat);
+  topSail.position.set(0.30, 3.62, 0);
+  topSail.castShadow = true;
+  group.add(mainSail, topSail);
 
-  const crossV = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(0.05, 0.85, 0.16)), flagMat);
-  crossV.position.set(1.01, 2.52, 0);
-  const crossH = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(0.05, 0.16, 0.76)), flagMat);
-  crossH.position.set(1.01, 2.62, 0);
+  const crossV = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(0.06, 0.85, 0.16)), flagMat);
+  crossV.position.set(0.86, 2.48, 0);
+  const crossH = new THREE.Mesh(tracker.geo(new THREE.BoxGeometry(0.06, 0.16, 0.76)), flagMat);
+  crossH.position.set(0.86, 2.58, 0);
   group.add(crossV, crossH);
 
-  // Triangular lateen mizzen sail
-  const lateenGeo = tracker.geo(new THREE.ConeGeometry(0.75, 1.35, 3));
+  const lateenGeo = tracker.geo(new THREE.ConeGeometry(0.76, 1.38, 3));
   lateenGeo.scale(0.16, 1, 1);
   const lateen = new THREE.Mesh(lateenGeo, sailMat);
-  lateen.position.set(-0.92, 2.25, 0);
+  lateen.position.set(-0.92, 2.3, 0);
   lateen.rotation.z = 0.24;
   lateen.castShadow = true;
-  group.add(lateen);
-
-  // Mast pennant
   const penGeo = tracker.geo(new THREE.PlaneGeometry(0.95, 0.30, 3, 1));
   penGeo.translate(-0.475, 0, 0);
   const pennant = new THREE.Mesh(penGeo, flagMat);
-  pennant.position.set(0.18, 3.98, 0);
-  group.add(pennant);
-
-  // Stern lantern
-  const lantern = new THREE.Mesh(tracker.geo(new THREE.SphereGeometry(0.16, 7, 6)), lanternMat);
-  lantern.position.set(-1.72, 1.38, 0);
-  group.add(lantern);
+  pennant.position.set(0.18, 4.18, 0);
+  const lantern = new THREE.Mesh(tracker.geo(new THREE.SphereGeometry(0.17, 10, 8)), lanternMat);
+  lantern.position.set(-1.92, 1.62, 0);
+  group.add(lateen, pennant, lantern);
 
   return { group, pennant };
 }
 
-interface PooledAgentVisual {
+interface PooledAgentVisual extends ArticulatedVillager {
   id: string;
   kind: VillageAgentKind;
-  group: THREE.Group;
-  body: THREE.Group;
-  bodyMat: THREE.MeshStandardMaterial;
-  accentMat: THREE.MeshStandardMaterial;
-  ring: THREE.Mesh;
-  ringMat: THREE.MeshBasicMaterial;
-  spear: THREE.Object3D | null;
   lastYaw: number;
+  lastX: number;
+  lastZ: number;
 }
 
 interface PooledFlashVisual {
@@ -980,7 +1011,10 @@ export class InteriorDioramaRenderer {
   private villageDaisRing: THREE.Mesh | null = null;
   private villageDaisRingMat: THREE.MeshBasicMaterial | null = null;
   private villageBraziers: THREE.MeshStandardMaterial[] = [];
-  private villagePlayer: ReturnType<typeof buildPlayerToken>;
+  private villagePlayer: ArticulatedCharacter;
+  private villagePlayerMap = new Map<CharacterEra, ArticulatedCharacter>();
+  private villagePlayerLastX = 0;
+  private villagePlayerLastZ = 0;
   private villageWaypoint: ReturnType<typeof buildWaypointMarker>;
   private villagePlayerYaw = 0;
   private villagePlayerInitialized = false;
@@ -1003,7 +1037,10 @@ export class InteriorDioramaRenderer {
   } | null = null;
   private waterfrontPalmCrowns: Array<{ crown: THREE.Group; phase: number }> = [];
   private waterfrontBuildings: BuildingVisual[] = [];
-  private waterfrontPlayer: ReturnType<typeof buildPlayerToken>;
+  private waterfrontPlayer: ArticulatedCharacter;
+  private waterfrontPlayerMap = new Map<CharacterEra, ArticulatedCharacter>();
+  private waterfrontPlayerLastX = 0;
+  private waterfrontPlayerLastZ = 0;
   private waterfrontWaypoint: ReturnType<typeof buildWaypointMarker>;
   private waterfrontPlayerYaw = 0;
   private waterfrontPlayerInitialized = false;
@@ -1017,13 +1054,13 @@ export class InteriorDioramaRenderer {
   constructor(aspect = 16 / 9) {
     this.camera = new THREE.PerspectiveCamera(38, aspect, 0.5, 200);
 
-    // --- Village Scene Lighting & Rig ---
-    this.villageScene.background = new THREE.Color(PALETTE.BACKGROUND);
-    this.villageScene.fog = new THREE.Fog(PALETTE.BACKGROUND, 55, 130);
-    const vHemi = new THREE.HemisphereLight(0xfff6e2, 0x8f7755, 0.96);
+    // --- Village Scene Lighting & Rig (rich dark studio surround) ---
+    this.villageScene.background = new THREE.Color(0x241f19);
+    this.villageScene.fog = new THREE.Fog(0x241f19, 60, 145);
+    const vHemi = new THREE.HemisphereLight(0xfff4df, 0x6b563c, 0.44);
     this.villageScene.add(vHemi);
 
-    this.villageSunLight = new THREE.DirectionalLight(0xfff0d0, 1.55);
+    this.villageSunLight = new THREE.DirectionalLight(0xfff0d0, 1.42);
     this.villageSunLight.position.set(18, 28, 16);
     this.villageSunLight.castShadow = true;
     this.villageSunLight.shadow.mapSize.set(2048, 2048);
@@ -1038,7 +1075,7 @@ export class InteriorDioramaRenderer {
     this.villageSunLight.shadow.normalBias = 0.03;
     this.villageScene.add(this.villageSunLight);
 
-    const vRim = new THREE.DirectionalLight(0xb7d4e2, 0.36);
+    const vRim = new THREE.DirectionalLight(0xb7d4e2, 0.22);
     vRim.position.set(-16, 14, -18);
     this.villageScene.add(vRim);
 
@@ -1047,14 +1084,20 @@ export class InteriorDioramaRenderer {
     this.villageFlashesGroup.name = 'VillageFlashes';
     this.villageScene.add(this.villageEnvGroup, this.villageAgentsGroup, this.villageFlashesGroup);
 
-    this.villagePlayer = buildPlayerToken(this.villageDynamicRes);
+    for (const era of ['columbus', 'livingstone', 'before-the-ice'] as CharacterEra[]) {
+      const vp = buildArticulatedExplorer(era, { scale: 1.38 });
+      vp.root.visible = era === 'columbus';
+      this.villageScene.add(vp.root);
+      this.villagePlayerMap.set(era, vp);
+    }
+    this.villagePlayer = this.villagePlayerMap.get('columbus')!;
     this.villageWaypoint = buildWaypointMarker(this.villageDynamicRes);
-    this.villageScene.add(this.villagePlayer.root, this.villageWaypoint.group);
+    this.villageScene.add(this.villageWaypoint.group);
 
     this.agentSkinMat = this.villageDynamicRes.mat(
       new THREE.MeshStandardMaterial({
         color: 0xc28a5e,
-        roughness: 0.85,
+        roughness: 0.80,
       }),
     );
 
@@ -1065,13 +1108,13 @@ export class InteriorDioramaRenderer {
     );
     this.sharedFlashPillarGeo.translate(0, 0.8, 0);
 
-    // --- Waterfront Scene Lighting & Rig ---
-    this.waterfrontScene.background = new THREE.Color(PALETTE.BACKGROUND);
-    this.waterfrontScene.fog = new THREE.Fog(PALETTE.BACKGROUND, 58, 140);
-    const wHemi = new THREE.HemisphereLight(0xfff8e8, 0x7e8a90, 0.98);
+    // --- Waterfront Scene Lighting & Rig (rich dark studio surround) ---
+    this.waterfrontScene.background = new THREE.Color(0x26201a);
+    this.waterfrontScene.fog = new THREE.Fog(0x26201a, 65, 155);
+    const wHemi = new THREE.HemisphereLight(0xfff5e2, 0x626b70, 0.44);
     this.waterfrontScene.add(wHemi);
 
-    const wSun = new THREE.DirectionalLight(0xfff2d8, 1.6);
+    const wSun = new THREE.DirectionalLight(0xfff2d8, 1.42);
     wSun.position.set(20, 30, 18);
     wSun.castShadow = true;
     wSun.shadow.mapSize.set(2048, 2048);
@@ -1086,16 +1129,40 @@ export class InteriorDioramaRenderer {
     wSun.shadow.normalBias = 0.03;
     this.waterfrontScene.add(wSun);
 
-    const wRim = new THREE.DirectionalLight(0x9ecbe0, 0.4);
+    const wRim = new THREE.DirectionalLight(0x9ecbe0, 0.22);
     wRim.position.set(-18, 16, -16);
     this.waterfrontScene.add(wRim);
 
     this.waterfrontEnvGroup.name = 'WaterfrontEnvironment';
     this.waterfrontScene.add(this.waterfrontEnvGroup);
 
-    this.waterfrontPlayer = buildPlayerToken(this.waterfrontDynamicRes);
+    for (const era of ['columbus', 'livingstone', 'before-the-ice'] as CharacterEra[]) {
+      const wp = buildArticulatedExplorer(era, { scale: 1.42 });
+      wp.root.visible = era === 'columbus';
+      this.waterfrontScene.add(wp.root);
+      this.waterfrontPlayerMap.set(era, wp);
+    }
+    this.waterfrontPlayer = this.waterfrontPlayerMap.get('columbus')!;
     this.waterfrontWaypoint = buildWaypointMarker(this.waterfrontDynamicRes);
-    this.waterfrontScene.add(this.waterfrontPlayer.root, this.waterfrontWaypoint.group);
+    this.waterfrontScene.add(this.waterfrontWaypoint.group);
+  }
+
+  public setEnvironment(envTex: THREE.Texture | null): void {
+    this.villageScene.environment = envTex;
+    this.waterfrontScene.environment = envTex;
+    this.villageScene.environmentIntensity = 0.22;
+    this.waterfrontScene.environmentIntensity = 0.22;
+  }
+
+  public setEra(episodeId: string): void {
+    const era = normalizeCharacterEra(episodeId);
+    for (const [e, ch] of this.villagePlayerMap.entries()) ch.root.visible = e === era;
+    for (const [e, ch] of this.waterfrontPlayerMap.entries()) ch.root.visible = e === era;
+    this.villagePlayer = this.villagePlayerMap.get(era)!;
+    this.waterfrontPlayer = this.waterfrontPlayerMap.get(era)!;
+    const bgHex = era === 'before-the-ice' ? 0x182129 : era === 'livingstone' ? 0x29231b : 0x26201a;
+    this.waterfrontScene.background = new THREE.Color(bgHex);
+    (this.waterfrontScene.fog as THREE.Fog).color.setHex(bgHex);
   }
 
   private applyCameraForMode(mode: 'village' | 'europe'): void {
@@ -1599,102 +1666,15 @@ export class InteriorDioramaRenderer {
   }
 
   private createAgentVisual(agent: VillageAgent, cultureColorHex: number): PooledAgentVisual {
-    const group = new THREE.Group();
-    const body = new THREE.Group();
-    group.add(body);
-
-    const isChief = agent.kind === 'chief';
-    const isWarrior = agent.kind === 'warrior';
-    const scale = isChief ? 1.24 : isWarrior ? 1.04 : 0.94;
-
-    const bodyMat = new THREE.MeshStandardMaterial({
-      color: isChief ? 0xf5cb5c : isWarrior ? 0x9c4a32 : cultureColorHex,
-      roughness: isChief ? 0.35 : 0.78,
-      metalness: isChief ? 0.45 : 0.05,
-      flatShading: true,
-    });
-    const accentMat = new THREE.MeshStandardMaterial({
-      color: isChief ? 0xd93f2b : isWarrior ? 0xefe3c2 : 0xdcc49a,
-      roughness: 0.72,
-      flatShading: true,
-    });
-    const torso = new THREE.Mesh(
-      new THREE.ConeGeometry(0.24 * scale, 0.62 * scale, 7),
-      bodyMat,
-    );
-    torso.position.y = 0.34 * scale;
-    torso.castShadow = true;
-    body.add(torso);
-
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.145 * scale, 8, 7), this.agentSkinMat);
-    head.position.y = 0.72 * scale;
-    head.castShadow = true;
-    body.add(head);
-
-    let spear: THREE.Object3D | null = null;
-    if (isChief) {
-      // Regal feathered headdress + golden staff
-      const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.14, 0.12, 8), bodyMat);
-      crown.position.y = 0.88 * scale;
-      body.add(crown);
-      for (let i = -2; i <= 2; i++) {
-        const feather = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.34, 0.03), accentMat);
-        feather.position.set(i * 0.07, 1.04 * scale, -0.04);
-        feather.rotation.z = -i * 0.22;
-        body.add(feather);
-      }
-      const staff = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 1.38, 6), bodyMat);
-      staff.position.set(0.30, 0.68, 0.08);
-      staff.castShadow = true;
-      body.add(staff);
-    } else if (isWarrior) {
-      // Headband crest, shield, and spear
-      const crest = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.24, 0.24), accentMat);
-      crest.position.set(0, 0.90 * scale, 0);
-      body.add(crest);
-
-      const shield = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.04, 10), accentMat);
-      shield.rotation.z = Math.PI / 2;
-      shield.position.set(-0.22, 0.44, 0.14);
-      body.add(shield);
-
-      const spearGroup = new THREE.Group();
-      spearGroup.position.set(0.24, 0.48, 0.05);
-      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, 1.18, 5), accentMat);
-      shaft.position.y = 0.22;
-      const tip = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.18, 4), bodyMat);
-      tip.position.y = 0.86;
-      spearGroup.add(shaft, tip);
-      spearGroup.rotation.x = 0.22;
-      body.add(spearGroup);
-      spear = spearGroup;
-    }
-
-    const ringGeo = new THREE.RingGeometry(0.34, 0.44, 20);
-    ringGeo.rotateX(-Math.PI / 2);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: isChief ? PALETTE.LOST_CITY_GOLD : cultureColorHex,
-      transparent: true,
-      opacity: isChief ? 0.85 : 0.45,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    const ring = new THREE.Mesh(ringGeo, ringMat);
-    ring.position.y = 0.025;
-    group.add(ring);
-
-    this.villageAgentsGroup.add(group);
+    const v = buildArticulatedVillager(agent.kind, cultureColorHex, this.agentSkinMat);
+    this.villageAgentsGroup.add(v.group);
     return {
+      ...v,
       id: agent.id,
       kind: agent.kind,
-      group,
-      body,
-      bodyMat,
-      accentMat,
-      ring,
-      ringMat,
-      spear,
       lastYaw: -agent.headingRad,
+      lastX: agent.x,
+      lastZ: agent.z,
     };
   }
 
@@ -1776,20 +1756,22 @@ export class InteriorDioramaRenderer {
       }
     }
 
-    // Update player expedition token
+    // Update player articulated explorer (animate stride on click-to-move OR WASD delta)
     const pYaw = -state.playerHeadingRad;
+    const pDelta = Math.hypot(state.playerX - this.villagePlayerLastX, state.playerZ - this.villagePlayerLastZ);
+    this.villagePlayerLastX = state.playerX;
+    this.villagePlayerLastZ = state.playerZ;
     if (!this.villagePlayerInitialized) {
       this.villagePlayerYaw = pYaw;
       this.villagePlayerInitialized = true;
     } else {
       this.villagePlayerYaw += normalizeAngleDelta(this.villagePlayerYaw, pYaw) * 0.25;
     }
-    const pMoving = state.playerTargetX !== null && state.playerTargetZ !== null;
+    const pMoving = (state.playerTargetX !== null && state.playerTargetZ !== null) || pDelta > 0.004;
     this.villagePlayer.root.position.set(state.playerX, 0, state.playerZ);
     this.villagePlayer.body.rotation.y = this.villagePlayerYaw;
-    this.villagePlayer.body.position.y = pMoving ? Math.abs(Math.sin(elapsed * 9.5)) * 0.14 : 0;
-    this.villagePlayer.banner.rotation.y = Math.sin(elapsed * 5.2) * 0.22;
-    const pRingScale = 1 + 0.08 * Math.sin(elapsed * 3.1);
+    animateArticulatedCharacter(this.villagePlayer, pMoving, elapsed, 1.0);
+    const pRingScale = 1 + 0.07 * Math.sin(elapsed * 3.1);
     this.villagePlayer.ring.scale.set(pRingScale, 1, pRingScale);
 
     // Waypoint target marker
@@ -1823,10 +1805,14 @@ export class InteriorDioramaRenderer {
       vis.body.rotation.y = vis.lastYaw;
 
       const phase = i * 1.37;
+      const aDelta = Math.hypot(a.x - vis.lastX, a.z - vis.lastZ);
+      vis.lastX = a.x;
+      vis.lastZ = a.z;
+      const aMoving = aDelta > 0.003 || a.state === 'hostile' || a.state === 'flee' || a.state === 'approach' || a.state === 'wander';
       if (a.state === 'down') {
         vis.body.rotation.z = Math.PI * 0.48;
         vis.body.rotation.x = 0;
-        vis.body.position.y = 0.14;
+        vis.body.position.y = 0.16;
         vis.bodyMat.color.setHex(0x6b6257);
         vis.bodyMat.emissive.setHex(0x000000);
         vis.bodyMat.emissiveIntensity = 0;
@@ -1836,28 +1822,31 @@ export class InteriorDioramaRenderer {
         vis.body.rotation.z = 0;
         vis.ring.visible = true;
         const baseColor =
-          a.kind === 'chief' ? 0xf5cb5c : a.kind === 'warrior' ? 0x9c4a32 : this.villageCultureColor;
+          a.kind === 'chief' ? 0xf2c54b : a.kind === 'warrior' ? 0x9b452d : this.villageCultureColor;
         vis.bodyMat.color.setHex(baseColor);
+        animateArticulatedCharacter(
+          { body: vis.body, leftLeg: vis.leftLeg, rightLeg: vis.rightLeg, leftArm: vis.leftArm, rightArm: vis.rightArm, pennant: null },
+          aMoving,
+          elapsed + phase,
+          a.state === 'hostile' || a.state === 'flee' ? 1.25 : 0.85,
+        );
 
         if (a.state === 'hostile') {
-          vis.body.rotation.x = 0.18;
-          vis.body.position.y = Math.abs(Math.sin(elapsed * 11 + phase)) * 0.16;
+          vis.body.rotation.x = 0.12;
           vis.bodyMat.emissive.setHex(0xc9301e);
           vis.bodyMat.emissiveIntensity = 0.35 + 0.25 * Math.sin(elapsed * 9 + phase);
           vis.ringMat.color.setHex(0xe83b28);
           vis.ringMat.opacity = 0.72 + 0.25 * Math.sin(elapsed * 8 + phase);
           if (vis.spear) vis.spear.rotation.x = 0.95 + Math.sin(elapsed * 12 + phase) * 0.2;
         } else if (a.state === 'flee') {
-          vis.body.rotation.x = -0.14;
-          vis.body.position.y = Math.abs(Math.sin(elapsed * 12.5 + phase)) * 0.18;
+          vis.body.rotation.x = -0.10;
           vis.bodyMat.emissive.setHex(0x000000);
           vis.bodyMat.emissiveIntensity = 0;
           vis.ringMat.color.setHex(0x9bc4d9);
           vis.ringMat.opacity = 0.5;
           if (vis.spear) vis.spear.rotation.x = 0.05;
         } else if (a.state === 'approach') {
-          vis.body.rotation.x = 0.08;
-          vis.body.position.y = Math.abs(Math.sin(elapsed * 7.5 + phase)) * 0.1;
+          vis.body.rotation.x = 0.05;
           vis.bodyMat.emissive.setHex(0x4d3a10);
           vis.bodyMat.emissiveIntensity = 0.18;
           vis.ringMat.color.setHex(a.kind === 'chief' ? PALETTE.LOST_CITY_GOLD : 0xf2c96b);
@@ -1865,19 +1854,17 @@ export class InteriorDioramaRenderer {
           if (vis.spear) vis.spear.rotation.x = 0.3;
         } else if (a.state === 'wander') {
           vis.body.rotation.x = 0;
-          vis.body.position.y = Math.abs(Math.sin(elapsed * 6 + phase)) * 0.07;
           vis.bodyMat.emissive.setHex(0x000000);
           vis.bodyMat.emissiveIntensity = 0;
           vis.ringMat.color.setHex(a.kind === 'chief' ? PALETTE.LOST_CITY_GOLD : this.villageCultureColor);
-          vis.ringMat.opacity = a.kind === 'chief' ? 0.85 : 0.42;
+          vis.ringMat.opacity = a.kind === 'chief' ? 0.78 : 0.36;
           if (vis.spear) vis.spear.rotation.x = 0.2;
         } else {
           vis.body.rotation.x = 0;
-          vis.body.position.y = Math.sin(elapsed * 2.5 + phase) * 0.025;
           vis.bodyMat.emissive.setHex(0x000000);
           vis.bodyMat.emissiveIntensity = 0;
           vis.ringMat.color.setHex(a.kind === 'chief' ? PALETTE.LOST_CITY_GOLD : this.villageCultureColor);
-          vis.ringMat.opacity = a.kind === 'chief' ? 0.85 : 0.38;
+          vis.ringMat.opacity = a.kind === 'chief' ? 0.78 : 0.32;
           if (vis.spear) vis.spear.rotation.x = 0.18;
         }
       }
@@ -2198,76 +2185,94 @@ export class InteriorDioramaRenderer {
       }
     }
 
-    const steamboat = buildHarborSteamboat(res);
+    const steamboat = buildHarborResearchSteamer(res);
     steamboat.group.position.set(Math.min(hw - 3.6, pierX + 4.8), -0.34, hd + 4.65);
     steamboat.group.rotation.y = 0.14;
     this.waterfrontEnvGroup.add(steamboat.group);
     this.waterfrontSteamboat = steamboat;
 
-    // 5. Five 1920s brick & Portland-limestone harbor buildings
-    const brickMat = res.mat(
-      new THREE.MeshStandardMaterial({ color: 0x8d493c, roughness: 0.86, flatShading: true }),
-    );
-    const stoneMat = res.mat(
-      new THREE.MeshStandardMaterial({ color: 0xd9d2c2, roughness: 0.8, flatShading: true }),
-    );
-    const slateRoofMat = res.mat(
-      new THREE.MeshStandardMaterial({ color: 0x3b4652, roughness: 0.72, metalness: 0.18, flatShading: true }),
-    );
-    const winMat = res.mat(
-      new THREE.MeshStandardMaterial({ color: 0xffd98a, emissive: 0xc98a2e, emissiveIntensity: 0.45 }),
-    );
+    // Warm golden harbor lantern PointLight pools
+    for (const lx of [-hw + 4.5, hw - 4.5]) {
+      const pLight = new THREE.PointLight(0xffb85c, 4.2, 11, 1.8);
+      pLight.position.set(lx, 2.5, hd - 0.5);
+      this.waterfrontEnvGroup.add(pLight);
+    }
+
+    // 5. Five modern 1920s brick & Portland-limestone harbor buildings with pitched gable roofs & framed windows
+    const brickMat = res.mat(new THREE.MeshStandardMaterial({ color: 0x8d493c, roughness: 0.84 }));
+    const stoneMat = res.mat(new THREE.MeshStandardMaterial({ color: 0xd9d2c2, roughness: 0.78 }));
+    const slateRoofMat = res.mat(new THREE.MeshStandardMaterial({ color: 0x36424d, roughness: 0.68, metalness: 0.2 }));
+    const winMat = res.mat(new THREE.MeshStandardMaterial({ color: 0xffd98a, emissive: 0xc98a2e, emissiveIntensity: 0.85 }));
+    const shutterMat = res.mat(new THREE.MeshStandardMaterial({ color: 0x2c3c48, roughness: 0.82 }));
+    const ropeMat = res.mat(new THREE.MeshStandardMaterial({ color: 0xa6895a, roughness: 0.92 }));
+
+    addDockClutter(this.waterfrontEnvGroup, res, pierX + 2.1, hd - 0.8, timberMat, ironMat, ropeMat);
+    addDockClutter(this.waterfrontEnvGroup, res, hw - 2.6, hd - 1.1, timberMat, ironMat, ropeMat);
 
     for (const b of state.buildings) {
       const g = new THREE.Group();
       g.position.set(b.x, 0, b.z);
       if (b.id === 'ship') {
-        const shed = new THREE.Mesh(res.geo(new THREE.BoxGeometry(2.6, 1.35, 1.7)), timberMat);
-        shed.position.set(0, 0.68, 0);
+        const plinth = new THREE.Mesh(res.geo(new THREE.BoxGeometry(2.85, 0.16, 1.95)), stoneMat);
+        plinth.position.y = 0.08;
+        const shed = new THREE.Mesh(res.geo(new THREE.BoxGeometry(2.6, 1.38, 1.7)), timberMat);
+        shed.position.set(0, 0.82, 0);
         shed.castShadow = true;
-        const roof = new THREE.Mesh(res.geo(new THREE.BoxGeometry(2.9, 0.2, 2.0)), slateRoofMat);
-        roof.position.set(0, 1.44, 0);
-        const lantern = new THREE.Mesh(res.geo(new THREE.SphereGeometry(0.14, 7, 6)), lampGlowMat);
-        lantern.position.set(0, 1.72, 0.72);
-        g.add(shed, roof, lantern);
+        const roof = new THREE.Mesh(res.geo(createPitchedRoofGeometry(2.15, 3.05, 0.78)), slateRoofMat);
+        roof.rotation.y = Math.PI / 2;
+        roof.position.set(0, 1.5, 0);
+        roof.castShadow = true;
+        const lantern = new THREE.Mesh(res.geo(new THREE.SphereGeometry(0.14, 10, 8)), lampGlowMat);
+        lantern.position.set(0, 1.76, 0.92);
+        addFramedWindow(g, res, -0.72, 0.92, 0.87, 0, 0.48, 0.46, ironMat, winMat);
+        addFramedWindow(g, res, 0.72, 0.92, 0.87, 0, 0.48, 0.46, ironMat, winMat);
+        g.add(plinth, shed, roof, lantern);
       } else if (b.id === 'palace') {
-        // Grand Portland-limestone Antiquarian Congress Hall with portico columns
+        const plinth = new THREE.Mesh(res.geo(new THREE.BoxGeometry(4.9, 0.24, 3.4)), stoneMat);
+        plinth.position.y = 0.12;
         const body = new THREE.Mesh(res.geo(new THREE.BoxGeometry(4.4, 2.4, 2.8)), stoneMat);
-        body.position.set(0, 1.2, 0);
+        body.position.set(0, 1.4, 0);
         body.castShadow = true;
-        const pediment = new THREE.Mesh(res.geo(new THREE.ConeGeometry(2.6, 0.9, 4)), slateRoofMat);
-        pediment.rotation.y = Math.PI / 4;
-        pediment.position.set(0, 2.82, 0);
-        const dome = new THREE.Mesh(res.geo(new THREE.SphereGeometry(0.95, 10, 8, 0, Math.PI * 2, 0, Math.PI / 2)), brassMat);
-        dome.position.set(0, 2.85, 0);
-        g.add(body, pediment, dome);
+        const cornice = new THREE.Mesh(res.geo(new THREE.BoxGeometry(4.65, 0.22, 3.05)), stoneMat);
+        cornice.position.set(0, 2.66, 0);
+        const pediment = new THREE.Mesh(res.geo(createPitchedRoofGeometry(3.2, 4.75, 0.88)), slateRoofMat);
+        pediment.rotation.y = Math.PI / 2;
+        pediment.position.set(0, 2.75, 0);
+        pediment.castShadow = true;
+        const dome = new THREE.Mesh(res.geo(new THREE.SphereGeometry(0.95, 18, 12, 0, Math.PI * 2, 0, Math.PI / 2)), brassMat);
+        dome.position.set(0, 3.15, 0);
+        dome.castShadow = true;
+        g.add(plinth, body, cornice, pediment, dome);
         for (const cx of [-1.4, -0.5, 0.5, 1.4]) {
-          const col = new THREE.Mesh(res.geo(new THREE.CylinderGeometry(0.12, 0.14, 1.9, 8)), stoneMat);
-          col.position.set(cx, 0.95, 1.52);
+          const col = new THREE.Mesh(res.geo(new THREE.CylinderGeometry(0.12, 0.14, 2.1, 12)), stoneMat);
+          col.position.set(cx, 1.25, 1.54);
+          col.castShadow = true;
           g.add(col);
         }
-        for (const wx of [-1.6, 1.6]) {
-          const win = new THREE.Mesh(res.geo(new THREE.BoxGeometry(0.48, 0.72, 0.08)), winMat);
-          win.position.set(wx, 1.45, 1.42);
-          g.add(win);
-        }
+        addFramedWindow(g, res, -1.62, 1.58, 1.43, 0, 0.54, 0.78, stoneMat, winMat);
+        addFramedWindow(g, res, 1.62, 1.58, 1.43, 0, 0.54, 0.78, stoneMat, winMat);
       } else {
         const w = b.id === 'outfit' ? 3.2 : 2.8;
-        const h = b.id === 'home' ? 2.1 : 1.85;
+        const h = b.id === 'home' ? 2.15 : 1.9;
         const mat = b.id === 'outfit' ? stoneMat : brickMat;
+        const plinth = new THREE.Mesh(res.geo(new THREE.BoxGeometry(w + 0.24, 0.18, 2.44)), stoneMat);
+        plinth.position.y = 0.09;
         const body = new THREE.Mesh(res.geo(new THREE.BoxGeometry(w, h, 2.2)), mat);
-        body.position.set(0, h * 0.5, 0);
+        body.position.set(0, h * 0.5 + 0.16, 0);
         body.castShadow = true;
-        const roof = new THREE.Mesh(res.geo(new THREE.ConeGeometry(w * 0.66, 0.85, 4)), slateRoofMat);
-        roof.rotation.y = Math.PI / 4;
-        roof.position.set(0, h + 0.42, 0);
-        const door = new THREE.Mesh(res.geo(new THREE.BoxGeometry(0.62, 0.95, 0.08)), ironMat);
-        door.position.set(0, 0.48, 1.12);
-        const winL = new THREE.Mesh(res.geo(new THREE.BoxGeometry(0.46, 0.48, 0.08)), winMat);
-        winL.position.set(-0.82, h * 0.64, 1.12);
-        const winR = new THREE.Mesh(res.geo(new THREE.BoxGeometry(0.46, 0.48, 0.08)), winMat);
-        winR.position.set(0.82, h * 0.64, 1.12);
-        g.add(body, roof, door, winL, winR);
+        const roof = new THREE.Mesh(res.geo(createPitchedRoofGeometry(2.65, w + 0.42, 0.92)), slateRoofMat);
+        roof.rotation.y = Math.PI / 2;
+        roof.position.set(0, h + 0.14, 0);
+        roof.castShadow = true;
+        const chimney = new THREE.Mesh(res.geo(new THREE.BoxGeometry(0.42, 1.1, 0.42)), brickMat);
+        chimney.position.set(-w * 0.28, h + 0.72, -0.4);
+        const door = new THREE.Mesh(res.geo(new THREE.BoxGeometry(0.66, 1.0, 0.10)), ironMat);
+        door.position.set(0, 0.64, 1.12);
+        const step = new THREE.Mesh(res.geo(new THREE.BoxGeometry(0.95, 0.12, 0.36)), stoneMat);
+        step.position.set(0, 0.06, 1.24);
+        addFramedWindow(g, res, -w * 0.30, h * 0.68, 1.12, 0, 0.48, 0.58, stoneMat, winMat, shutterMat);
+        addFramedWindow(g, res, w * 0.30, h * 0.68, 1.12, 0, 0.48, 0.58, stoneMat, winMat, shutterMat);
+        g.add(plinth, body, roof, chimney, door, step);
       }
       const signMat = res.mat(
         new THREE.SpriteMaterial({
@@ -2493,49 +2498,20 @@ export class InteriorDioramaRenderer {
     const g = new THREE.Group();
     g.position.set(b.x, 0, b.z);
 
-    const limestoneMat = res.mat(
-      new THREE.MeshStandardMaterial({ color: 0xeee4cf, roughness: 0.84, flatShading: true }),
-    );
-    const terracottaMat = res.mat(
-      new THREE.MeshStandardMaterial({ color: 0xd07852, roughness: 0.84, flatShading: true }),
-    );
-    const clayRoofMat = res.mat(
-      new THREE.MeshStandardMaterial({ color: 0xa44b32, roughness: 0.86, flatShading: true }),
-    );
-    const timberMat = res.mat(
-      new THREE.MeshStandardMaterial({ color: 0x764f2d, roughness: 0.86, flatShading: true }),
-    );
-    const darkTimberMat = res.mat(
-      new THREE.MeshStandardMaterial({ color: 0x4f341e, roughness: 0.9, flatShading: true }),
-    );
-    const canvasMat = res.mat(
-      new THREE.MeshStandardMaterial({ color: 0xf4ead2, roughness: 0.92, side: THREE.DoubleSide, flatShading: true }),
-    );
-    const verdigrisMat = res.mat(
-      new THREE.MeshStandardMaterial({ color: 0x4d8c7c, roughness: 0.56, metalness: 0.25, flatShading: true }),
-    );
-    const emeraldRoofMat = res.mat(
-      new THREE.MeshStandardMaterial({ color: 0x2a6e54, roughness: 0.62, metalness: 0.14, flatShading: true }),
-    );
-    const slateRoofMat = res.mat(
-      new THREE.MeshStandardMaterial({ color: 0x4f5f68, roughness: 0.66, metalness: 0.22, flatShading: true }),
-    );
-    const ironMat = res.mat(
-      new THREE.MeshStandardMaterial({ color: 0x2c3036, roughness: 0.48, metalness: 0.65, flatShading: true }),
-    );
-    const doorMat = res.mat(
-      new THREE.MeshStandardMaterial({ color: 0x3b2615, roughness: 0.92 }),
-    );
-    const goldMat = res.mat(
-      new THREE.MeshStandardMaterial({ color: PALETTE.BRASS_BRIGHT, roughness: 0.28, metalness: 0.85 }),
-    );
-    const lanternMat = res.mat(
-      new THREE.MeshStandardMaterial({
-        color: 0xffd26a,
-        emissive: 0xff9e2c,
-        emissiveIntensity: 0.6,
-      }),
-    );
+    const limestoneMat = res.mat(new THREE.MeshStandardMaterial({ color: 0xeee4cf, roughness: 0.80 }));
+    const terracottaMat = res.mat(new THREE.MeshStandardMaterial({ color: 0xd07852, roughness: 0.80 }));
+    const clayRoofMat = res.mat(new THREE.MeshStandardMaterial({ color: 0xa44b32, roughness: 0.82 }));
+    const timberMat = res.mat(new THREE.MeshStandardMaterial({ color: 0x764f2d, roughness: 0.84 }));
+    const darkTimberMat = res.mat(new THREE.MeshStandardMaterial({ color: 0x4f341e, roughness: 0.86 }));
+    const canvasMat = res.mat(new THREE.MeshStandardMaterial({ color: 0xf4ead2, roughness: 0.90, side: THREE.DoubleSide }));
+    const verdigrisMat = res.mat(new THREE.MeshStandardMaterial({ color: 0x4d8c7c, roughness: 0.50, metalness: 0.30 }));
+    const emeraldRoofMat = res.mat(new THREE.MeshStandardMaterial({ color: 0x2a6e54, roughness: 0.58, metalness: 0.16 }));
+    const slateRoofMat = res.mat(new THREE.MeshStandardMaterial({ color: 0x4f5f68, roughness: 0.62, metalness: 0.24 }));
+    const ironMat = res.mat(new THREE.MeshStandardMaterial({ color: 0x2c3036, roughness: 0.44, metalness: 0.68 }));
+    const doorMat = res.mat(new THREE.MeshStandardMaterial({ color: 0x3b2615, roughness: 0.88 }));
+    const goldMat = res.mat(new THREE.MeshStandardMaterial({ color: PALETTE.BRASS_BRIGHT, roughness: 0.24, metalness: 0.88 }));
+    const lanternMat = res.mat(new THREE.MeshStandardMaterial({ color: 0xffd26a, emissive: 0xff9e2c, emissiveIntensity: 0.85 }));
+    const winGlowMat = res.mat(new THREE.MeshStandardMaterial({ color: 0xffdfa0, emissive: 0xc98a2e, emissiveIntensity: 0.65 }));
 
     let signY = 4.55;
     const doorOffsetZ = 1.9;
@@ -2546,11 +2522,12 @@ export class InteriorDioramaRenderer {
       body.position.y = 1.15;
       body.castShadow = true;
       body.receiveShadow = true;
-      const gable = new THREE.Mesh(res.geo(new THREE.ConeGeometry(2.72, 1.15, 4)), darkTimberMat);
-      gable.position.y = 2.86;
-      gable.rotation.y = Math.PI / 4;
-      gable.scale.set(1.24, 1, 0.96);
+      const gable = new THREE.Mesh(res.geo(createPitchedRoofGeometry(3.0, 3.85, 1.05)), darkTimberMat);
+      gable.rotation.y = Math.PI / 2;
+      gable.position.y = 2.28;
       gable.castShadow = true;
+      addFramedWindow(g, res, -1.05, 1.45, 1.32, 0, 0.52, 0.56, darkTimberMat, winGlowMat, timberMat);
+      addFramedWindow(g, res, 1.05, 1.45, 1.32, 0, 0.52, 0.56, darkTimberMat, winGlowMat, timberMat);
       // Cream canvas awning supported by timber posts
       const awning = new THREE.Mesh(res.geo(new THREE.BoxGeometry(3.35, 0.1, 1.3)), canvasMat);
       awning.position.set(0, 1.62, 1.78);
@@ -2628,11 +2605,12 @@ export class InteriorDioramaRenderer {
       body.position.y = 1.175;
       body.castShadow = true;
       body.receiveShadow = true;
-      const roof = new THREE.Mesh(res.geo(new THREE.ConeGeometry(2.65, 1.15, 4)), clayRoofMat);
-      roof.position.y = 2.92;
-      roof.rotation.y = Math.PI / 4;
-      roof.scale.set(1.24, 1, 0.96);
+      const roof = new THREE.Mesh(res.geo(createPitchedRoofGeometry(2.9, 3.7, 1.08)), clayRoofMat);
+      roof.rotation.y = Math.PI / 2;
+      roof.position.y = 2.32;
       roof.castShadow = true;
+      addFramedWindow(g, res, -0.96, 1.52, 1.28, 0, 0.52, 0.56, limestoneMat, winGlowMat, darkTimberMat);
+      addFramedWindow(g, res, 0.96, 1.52, 1.28, 0, 0.52, 0.56, limestoneMat, winGlowMat, darkTimberMat);
       // Shaded colonnade veranda
       const verandaRoof = new THREE.Mesh(res.geo(new THREE.BoxGeometry(3.55, 0.16, 1.25)), timberMat);
       verandaRoof.position.set(0, 1.56, 1.72);
@@ -2661,11 +2639,12 @@ export class InteriorDioramaRenderer {
       body.position.y = 1.175;
       body.castShadow = true;
       body.receiveShadow = true;
-      const roof = new THREE.Mesh(res.geo(new THREE.ConeGeometry(2.75, 1.15, 4)), slateRoofMat);
-      roof.position.y = 2.92;
-      roof.rotation.y = Math.PI / 4;
-      roof.scale.set(1.24, 1, 0.98);
+      const roof = new THREE.Mesh(res.geo(createPitchedRoofGeometry(3.1, 3.9, 1.05)), slateRoofMat);
+      roof.rotation.y = Math.PI / 2;
+      roof.position.y = 2.34;
       roof.castShadow = true;
+      addFramedWindow(g, res, -1.0, 1.48, 1.40, 0, 0.54, 0.54, ironMat, winGlowMat);
+      addFramedWindow(g, res, 1.0, 1.48, 1.40, 0, 0.54, 0.54, ironMat, winGlowMat);
       const trim = new THREE.Mesh(res.geo(new THREE.BoxGeometry(3.6, 0.2, 2.84)), ironMat);
       trim.position.y = 2.26;
       // Coal hoist gantry frame beside warehouse
@@ -2694,10 +2673,9 @@ export class InteriorDioramaRenderer {
       body.receiveShadow = true;
       const skirt = new THREE.Mesh(res.geo(new THREE.BoxGeometry(3.3, 0.52, 2.58)), emeraldRoofMat);
       skirt.position.y = 0.26;
-      const roof = new THREE.Mesh(res.geo(new THREE.ConeGeometry(2.52, 1.48, 4)), emeraldRoofMat);
-      roof.position.y = 2.94;
-      roof.rotation.y = Math.PI / 4;
-      roof.scale.set(1.22, 1, 0.96);
+      const roof = new THREE.Mesh(res.geo(createPitchedRoofGeometry(2.85, 3.55, 1.28)), emeraldRoofMat);
+      roof.rotation.y = Math.PI / 2;
+      roof.position.y = 2.18;
       roof.castShadow = true;
       const finial = new THREE.Mesh(res.geo(new THREE.OctahedronGeometry(0.2, 0)), goldMat);
       finial.position.y = 3.78;
@@ -2778,31 +2756,14 @@ export class InteriorDioramaRenderer {
     const g = new THREE.Group();
     g.position.set(b.x, 0, b.z);
 
-    const creamMat = res.mat(
-      new THREE.MeshStandardMaterial({ color: 0xf0e6d2, roughness: 0.86, flatShading: true }),
-    );
-    const roofTileMat = res.mat(
-      new THREE.MeshStandardMaterial({ color: 0xb8593a, roughness: 0.84, flatShading: true }),
-    );
-    const timberMat = res.mat(
-      new THREE.MeshStandardMaterial({ color: 0x6f4a2b, roughness: 0.88, flatShading: true }),
-    );
-    const accentMat = res.mat(
-      new THREE.MeshStandardMaterial({ color: b.colorHex, roughness: 0.72, flatShading: true }),
-    );
-    const doorMat = res.mat(
-      new THREE.MeshStandardMaterial({ color: 0x422b18, roughness: 0.9 }),
-    );
-    const goldMat = res.mat(
-      new THREE.MeshStandardMaterial({ color: PALETTE.BRASS_BRIGHT, roughness: 0.28, metalness: 0.85 }),
-    );
-    const lanternMat = res.mat(
-      new THREE.MeshStandardMaterial({
-        color: 0xffd26a,
-        emissive: 0xff9e2c,
-        emissiveIntensity: 0.55,
-      }),
-    );
+    const creamMat = res.mat(new THREE.MeshStandardMaterial({ color: 0xf0e6d2, roughness: 0.80 }));
+    const roofTileMat = res.mat(new THREE.MeshStandardMaterial({ color: 0xb8593a, roughness: 0.80 }));
+    const timberMat = res.mat(new THREE.MeshStandardMaterial({ color: 0x6f4a2b, roughness: 0.84 }));
+    const accentMat = res.mat(new THREE.MeshStandardMaterial({ color: b.colorHex, roughness: 0.68 }));
+    const doorMat = res.mat(new THREE.MeshStandardMaterial({ color: 0x422b18, roughness: 0.88 }));
+    const goldMat = res.mat(new THREE.MeshStandardMaterial({ color: PALETTE.BRASS_BRIGHT, roughness: 0.24, metalness: 0.88 }));
+    const lanternMat = res.mat(new THREE.MeshStandardMaterial({ color: 0xffd26a, emissive: 0xff9e2c, emissiveIntensity: 0.85 }));
+    const winGlowMat = res.mat(new THREE.MeshStandardMaterial({ color: 0xffe09c, emissive: 0xc98a2e, emissiveIntensity: 0.65 }));
 
     let signY = 4.6;
     const doorOffsetZ = 1.85;
@@ -2813,11 +2774,12 @@ export class InteriorDioramaRenderer {
       body.position.y = 1.175;
       body.castShadow = true;
       body.receiveShadow = true;
-      const roof = new THREE.Mesh(res.geo(new THREE.ConeGeometry(2.65, 1.35, 4)), roofTileMat);
-      roof.position.y = 3.0;
-      roof.rotation.y = Math.PI / 4;
-      roof.scale.set(1.22, 1, 0.96);
+      const roof = new THREE.Mesh(res.geo(createPitchedRoofGeometry(3.05, 3.75, 1.15)), roofTileMat);
+      roof.rotation.y = Math.PI / 2;
+      roof.position.y = 2.32;
       roof.castShadow = true;
+      addFramedWindow(g, res, -0.95, 1.48, 1.38, 0, 0.52, 0.56, timberMat, winGlowMat, accentMat);
+      addFramedWindow(g, res, 0.95, 1.48, 1.38, 0, 0.52, 0.56, timberMat, winGlowMat, accentMat);
       const trim = new THREE.Mesh(res.geo(new THREE.BoxGeometry(3.52, 0.24, 2.8)), accentMat);
       trim.position.y = 2.22;
       // Hoist crane arm
@@ -2923,11 +2885,12 @@ export class InteriorDioramaRenderer {
       body.receiveShadow = true;
       const beam = new THREE.Mesh(res.geo(new THREE.BoxGeometry(3.38, 0.24, 2.62)), timberMat);
       beam.position.y = 1.32;
-      const roof = new THREE.Mesh(res.geo(new THREE.ConeGeometry(2.55, 1.35, 4)), accentMat);
-      roof.position.y = 3.0;
-      roof.rotation.y = Math.PI / 4;
-      roof.scale.set(1.2, 1, 0.94);
+      const roof = new THREE.Mesh(res.geo(createPitchedRoofGeometry(2.9, 3.65, 1.18)), accentMat);
+      roof.rotation.y = Math.PI / 2;
+      roof.position.y = 2.32;
       roof.castShadow = true;
+      addFramedWindow(g, res, -0.95, 1.56, 1.30, 0, 0.52, 0.56, timberMat, winGlowMat, accentMat);
+      addFramedWindow(g, res, 0.95, 1.56, 1.30, 0, 0.52, 0.56, timberMat, winGlowMat, accentMat);
       const chimney = new THREE.Mesh(
         res.geo(new THREE.BoxGeometry(0.55, 1.6, 0.55)),
         res.mat(new THREE.MeshStandardMaterial({ color: 0x8a7d6d, roughness: 0.9, flatShading: true })),
@@ -3051,20 +3014,22 @@ export class InteriorDioramaRenderer {
       }
     }
 
-    // Smoothly position & rotate player token
+    // Update player articulated explorer (animate stride on click-to-move OR WASD delta)
     const pYaw = -state.playerHeadingRad;
+    const pDelta = Math.hypot(state.playerX - this.waterfrontPlayerLastX, state.playerZ - this.waterfrontPlayerLastZ);
+    this.waterfrontPlayerLastX = state.playerX;
+    this.waterfrontPlayerLastZ = state.playerZ;
     if (!this.waterfrontPlayerInitialized) {
       this.waterfrontPlayerYaw = pYaw;
       this.waterfrontPlayerInitialized = true;
     } else {
       this.waterfrontPlayerYaw += normalizeAngleDelta(this.waterfrontPlayerYaw, pYaw) * 0.25;
     }
-    const pMoving = state.playerTargetX !== null && state.playerTargetZ !== null;
+    const pMoving = (state.playerTargetX !== null && state.playerTargetZ !== null) || pDelta > 0.004;
     this.waterfrontPlayer.root.position.set(state.playerX, 0, state.playerZ);
     this.waterfrontPlayer.body.rotation.y = this.waterfrontPlayerYaw;
-    this.waterfrontPlayer.body.position.y = pMoving ? Math.abs(Math.sin(elapsed * 9.5)) * 0.14 : 0;
-    this.waterfrontPlayer.banner.rotation.y = Math.sin(elapsed * 5.2) * 0.22;
-    const pRingScale = 1 + 0.08 * Math.sin(elapsed * 3.0);
+    animateArticulatedCharacter(this.waterfrontPlayer, pMoving, elapsed, 1.0);
+    const pRingScale = 1 + 0.07 * Math.sin(elapsed * 3.0);
     this.waterfrontPlayer.ring.scale.set(pRingScale, 1, pRingScale);
 
     // Waypoint marker
@@ -3117,10 +3082,14 @@ export class InteriorDioramaRenderer {
   dispose(): void {
     this.clearVillageEnvironment();
     this.clearVillageAgents();
+    for (const ch of this.villagePlayerMap.values()) ch.dispose();
+    this.villagePlayerMap.clear();
     this.villageDynamicRes.dispose();
     this.flashPool = [];
 
     this.clearWaterfrontEnvironment();
+    for (const ch of this.waterfrontPlayerMap.values()) ch.dispose();
+    this.waterfrontPlayerMap.clear();
     this.waterfrontDynamicRes.dispose();
   }
 }

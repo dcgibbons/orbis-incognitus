@@ -161,6 +161,9 @@ export class HudController {
   private readonly waterfrontBtn: HTMLButtonElement;
   private readonly episodesBtn: HTMLButtonElement;
   private readonly tipsBtn: HTMLButtonElement;
+  private readonly toolsToggleBtn: HTMLButtonElement;
+  private readonly toolsDrawer: HTMLElement;
+  private readonly actionDock: HTMLElement;
   private readonly packBtn: HTMLButtonElement;
   private readonly bearingsBtn: HTMLButtonElement;
   private readonly transferBtn: HTMLButtonElement;
@@ -201,6 +204,14 @@ export class HudController {
   private readonly discoverCountsEl: HTMLElement;
   private readonly nearestDotEl: HTMLElement;
   private readonly nearestLabelEl: HTMLElement;
+  private readonly foodGaugeFill: HTMLDivElement;
+  private readonly foodGaugeVal: HTMLElement;
+  private readonly hpGaugeRow: HTMLElement;
+  private readonly hpGaugeFill: HTMLDivElement;
+  private readonly hpGaugeVal: HTMLElement;
+  private readonly hullGaugeRow: HTMLElement;
+  private readonly hullGaugeFill: HTMLDivElement;
+  private readonly hullGaugeVal: HTMLElement;
 
   // Toast refs
   private readonly toastEl: HTMLElement;
@@ -215,6 +226,7 @@ export class HudController {
   private readonly diaryListEl: HTMLElement;
 
   private diaryOpen = false;
+  private toolsOpen = false;
   private activeWorldMode: 'historical' | 'procedural' = 'historical';
   private monthDragging = false;
   private lastAudioMuted: boolean | null = null;
@@ -332,13 +344,25 @@ export class HudController {
     this.musicBtn.setAttribute('aria-pressed', 'false');
     this.musicBtn.addEventListener('click', () => this.callbacks.onToggleMusic?.());
 
+    this.toolsToggleBtn = createEl('button', 'hud-btn hud-btn-icon hud-btn-tools', '⚙');
+    this.toolsToggleBtn.type = 'button';
+    this.toolsToggleBtn.title = 'Cartographer tools (Fog, Tips, Month, World Seed, Episodes)';
+    this.toolsToggleBtn.setAttribute('aria-label', 'Toggle Cartographer tools');
+    this.toolsToggleBtn.setAttribute('aria-expanded', 'false');
+    this.toolsToggleBtn.addEventListener('click', () => {
+      this.toolsOpen = !this.toolsOpen;
+      this.toolsDrawer.hidden = !this.toolsOpen;
+      this.toolsToggleBtn.classList.toggle('is-active', this.toolsOpen);
+      this.toolsToggleBtn.setAttribute('aria-expanded', String(this.toolsOpen));
+    });
+
     quickRow.append(
       this.mapBtn,
-      this.fogBtn,
       this.diaryBtn,
       centerBtn,
       this.audioBtn,
       this.musicBtn,
+      this.toolsToggleBtn,
     );
 
     const hubRow = createEl('div', 'hud-tool-row hud-tool-actions');
@@ -529,15 +553,25 @@ export class HudController {
     seedRow.append(this.seedInput, this.generateBtn);
 
     worldRow.append(worldToggle, seedRow);
-    toolsCard.append(
-      quickRow,
-      hubRow,
-      actionRow,
-      this.encounterRow,
-      this.fieldRow,
+
+    this.toolsDrawer = createEl('div', 'hud-tools-drawer');
+    this.toolsDrawer.hidden = true;
+    const drawerToggles = createEl('div', 'hud-tool-row hud-tool-actions');
+    drawerToggles.append(this.fogBtn, this.tipsBtn, this.episodesBtn);
+    this.toolsDrawer.append(
+      createEl('div', 'hud-brass-rule'),
+      drawerToggles,
       monthRow,
       worldRow,
     );
+
+    toolsCard.append(quickRow, this.toolsDrawer);
+
+    // --- 2b. Bottom-Center Context Action Dock ---
+    this.actionDock = createEl('nav', 'hud-action-dock hud-panel');
+    this.actionDock.setAttribute('aria-label', 'Expedition actions');
+    hubRow.replaceChildren(this.hubBtn, this.waterfrontBtn);
+    this.actionDock.append(hubRow, actionRow, this.encounterRow, this.fieldRow);
 
     // --- 3. Bottom-Left Compact Ledger Card ---
     const ledger = createEl('section', 'hud-ledger hud-panel');
@@ -598,6 +632,37 @@ export class HudController {
     );
 
     const ledgerRule = createEl('div', 'hud-brass-rule');
+
+    // Visual expedition gauge bars (Provisions, Health, Hull)
+    const gaugesWrap = createEl('div', 'hud-gauges');
+    const makeGauge = (label: string, kindClass: string) => {
+      const row = createEl('div', 'hud-gauge-row');
+      const lbl = createEl('span', 'hud-micro-label hud-gauge-label', label);
+      const track = createEl('div', 'hud-gauge-track');
+      const fill = createEl('div', `hud-gauge-fill ${kindClass}`);
+      track.appendChild(fill);
+      const val = createEl('span', 'hud-mono hud-gauge-val', '100%');
+      row.append(lbl, track, val);
+      return { row, fill, val };
+    };
+    const foodGauge = makeGauge('Food', 'is-safe');
+    this.foodGaugeFill = foodGauge.fill;
+    this.foodGaugeVal = foodGauge.val;
+
+    const hpGauge = makeGauge('HP', 'is-safe');
+    this.hpGaugeRow = hpGauge.row;
+    this.hpGaugeFill = hpGauge.fill;
+    this.hpGaugeVal = hpGauge.val;
+    this.hpGaugeRow.hidden = true;
+
+    const hullGauge = makeGauge('Hull', 'is-cyan');
+    this.hullGaugeRow = hullGauge.row;
+    this.hullGaugeFill = hullGauge.fill;
+    this.hullGaugeVal = hullGauge.val;
+    this.hullGaugeRow.hidden = true;
+
+    gaugesWrap.append(foodGauge.row, this.hpGaugeRow, this.hullGaugeRow);
+
     this.discoverCountsEl = createEl(
       'div',
       'hud-mono hud-discover-line',
@@ -610,7 +675,7 @@ export class HudController {
     this.nearestLabelEl = createEl('span', 'hud-mono hud-nearest-val', 'Uncharted waters');
     nearestRow.append(nearestPrefix, this.nearestDotEl, this.nearestLabelEl);
 
-    ledger.append(statsGrid, this.statusChipsEl, ledgerRule, this.discoverCountsEl, nearestRow);
+    ledger.append(statsGrid, gaugesWrap, this.statusChipsEl, ledgerRule, this.discoverCountsEl, nearestRow);
 
     // --- 4. Top-Center Discovery Toast ---
     this.toastEl = createEl('div', 'hud-toast hud-panel');
@@ -651,7 +716,7 @@ export class HudController {
       'WASD/Click · Wheel Zoom · Right-Drag Pan · M Map · F Fog · P Hub/Pub · T Transfer · B Board · E Village · R Rumor · Space Pause',
     );
 
-    this.root.append(topBar, toolsCard, ledger, this.toastEl, this.diaryDrawer, hints);
+    this.root.append(topBar, toolsCard, ledger, this.actionDock, this.toastEl, this.diaryDrawer, hints);
     host.appendChild(this.root);
 
     this.updateAudioIcon(false);
@@ -771,14 +836,52 @@ export class HudController {
       this.handChipEl.hidden = true;
     }
     this.canoeChipEl.hidden = !snapshot.burdenedWithCanoe;
+    const health = isEp2
+      ? (snapshot.explorerHealth ?? snapshot.livingstoneStatus?.health ?? null)
+      : null;
+    const foodPct = Math.max(0, Math.min(100, Math.round((inv.foodWeeks / (isEp3 ? 60 : isEp2 ? 30 : 52)) * 100)));
+    this.foodGaugeFill.style.width = `${foodPct}%`;
+    this.foodGaugeFill.classList.toggle('is-safe', inv.foodWeeks > 15);
+    this.foodGaugeFill.classList.toggle('is-warn', inv.foodWeeks > 8 && inv.foodWeeks <= 15);
+    this.foodGaugeFill.classList.toggle('is-danger', inv.foodWeeks <= 8);
+    this.foodGaugeVal.textContent = `${Math.round(inv.foodWeeks)}w`;
+
+    if (health) {
+      const hp = Math.max(0, Math.round(health.hp));
+      const maxHp = Math.max(1, Math.round(health.maxHp));
+      const hpPct = Math.max(0, Math.min(100, Math.round((hp / maxHp) * 100)));
+      this.hpGaugeRow.hidden = false;
+      this.hpGaugeFill.style.width = `${hpPct}%`;
+      this.hpGaugeFill.classList.toggle('is-safe', hpPct >= 70);
+      this.hpGaugeFill.classList.toggle('is-warn', hpPct >= 35 && hpPct < 70);
+      this.hpGaugeFill.classList.toggle('is-danger', hpPct < 35);
+      this.hpGaugeVal.textContent = `${hp}/${maxHp}`;
+    } else {
+      this.hpGaugeRow.hidden = true;
+    }
+
+    if (isEp3 && snapshot.beforeIceStatus) {
+      const hull = Math.max(0, Math.round(snapshot.beforeIceStatus.hull ?? 100));
+      const maxHull = Math.max(1, Math.round(snapshot.beforeIceStatus.maxHull ?? 100));
+      const hullPct = Math.max(0, Math.min(100, Math.round((hull / maxHull) * 100)));
+      this.hullGaugeRow.hidden = false;
+      this.hullGaugeFill.style.width = `${hullPct}%`;
+      this.hullGaugeFill.classList.toggle('is-cyan', hullPct >= 65);
+      this.hullGaugeFill.classList.toggle('is-warn', hullPct >= 35 && hullPct < 65);
+      this.hullGaugeFill.classList.toggle('is-danger', hullPct < 35);
+      this.hullGaugeVal.textContent = `${hull}%`;
+    } else {
+      this.hullGaugeRow.hidden = true;
+    }
+
+    // Show bottom-center action dock only while exploring the overworld
+    this.actionDock.hidden = snapshot.sceneMode !== 'overworld';
+
     const showRelic = Boolean(
       snapshot.livingstoneStatus?.relicRecovered && !snapshot.livingstoneStatus.relicTurnedIn,
     );
     this.relicChipEl.hidden = !showRelic;
 
-    const health = isEp2
-      ? (snapshot.explorerHealth ?? snapshot.livingstoneStatus?.health ?? null)
-      : null;
     if (health) {
       const hp = Math.max(0, Math.round(health.hp));
       const maxHp = Math.max(1, Math.round(health.maxHp));

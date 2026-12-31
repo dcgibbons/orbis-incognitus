@@ -557,31 +557,31 @@ const WATERFRONT_EXIT_HYSTERESIS = 0.9;
 
 export function createEuropeBuildings(): WaterfrontBuilding[] {
   return [
-    { id: 'outfit', label: 'Royal Outfitter', x: -10.5, z: -4.4, radius: 2.0, colorHex: 0x2f6d80 },
-    { id: 'palace', label: 'Royal Palace', x: 0, z: -4.8, radius: 2.4, colorHex: 0xd4b26b },
-    { id: 'home', label: 'Governor Home', x: 10.5, z: -4.4, radius: 2.0, colorHex: 0xb56642 },
-    { id: 'ship', label: 'Flagship Pier', x: -5.4, z: 4.6, radius: 2.0, colorHex: 0x6b4423 },
-    { id: 'pub', label: 'Harbor Tavern', x: 6.2, z: 3.8, radius: 1.9, colorHex: 0x8c2f24 },
+    { id: 'ship', label: 'Flagship Pier', x: -11.4, z: 2.6, radius: 2.5, colorHex: 0x6b4423 },
+    { id: 'outfit', label: 'Royal Outfitter', x: -6.0, z: -2.6, radius: 2.3, colorHex: 0x2f6d80 },
+    { id: 'palace', label: 'Royal Palace', x: 1.4, z: -3.8, radius: 2.6, colorHex: 0xd4b26b },
+    { id: 'home', label: 'Governor Home', x: 8.0, z: -0.8, radius: 2.3, colorHex: 0xb56642 },
+    { id: 'pub', label: 'Harbor Tavern', x: 12.6, z: 4.6, radius: 2.4, colorHex: 0x8c2f24 },
   ];
 }
 
 export function createColonialPortBuildings(): WaterfrontBuilding[] {
   return [
-    { id: 'outfit', label: 'Society Outfitter', x: -10.5, z: -4.4, radius: 2.0, colorHex: 0x2f6d80 },
-    { id: 'palace', label: 'Geographical Hall', x: 0, z: -4.8, radius: 2.4, colorHex: 0xd4b26b },
-    { id: 'home', label: 'Harbor Inn', x: 10.5, z: -4.4, radius: 2.0, colorHex: 0xb56642 },
-    { id: 'ship', label: 'Steamer Pier', x: -5.4, z: 4.6, radius: 2.0, colorHex: 0x5b4a3e },
-    { id: 'pub', label: 'Ticket Office', x: 6.2, z: 3.8, radius: 1.9, colorHex: 0x3a6e54 },
+    { id: 'ship', label: 'Steamer Pier', x: -11.4, z: 2.6, radius: 2.5, colorHex: 0x5b4a3e },
+    { id: 'outfit', label: 'Society Outfitter', x: -6.0, z: -2.6, radius: 2.3, colorHex: 0x2f6d80 },
+    { id: 'palace', label: 'Geographical Hall', x: 1.4, z: -3.8, radius: 2.6, colorHex: 0xd4b26b },
+    { id: 'home', label: 'Harbor Inn', x: 8.0, z: -0.8, radius: 2.3, colorHex: 0xb56642 },
+    { id: 'pub', label: 'Ticket Office', x: 12.6, z: 4.6, radius: 2.4, colorHex: 0x3a6e54 },
   ];
 }
 
 export function createLondonPortBuildings(): WaterfrontBuilding[] {
   return [
-    { id: 'outfit', label: 'Expedition Outfitter', x: -10.5, z: -4.4, radius: 2.0, colorHex: 0x2c5666 },
-    { id: 'palace', label: 'Antiquarian Congress', x: 0, z: -4.8, radius: 2.4, colorHex: 0xb99d66 },
-    { id: 'home', label: 'Harbor Hotel', x: 10.5, z: -4.4, radius: 2.0, colorHex: 0x7c5a44 },
-    { id: 'ship', label: 'Steamer & Seaplane Pier', x: -5.4, z: 4.6, radius: 2.0, colorHex: 0x454f57 },
-    { id: 'pub', label: 'Charter Office', x: 6.2, z: 3.8, radius: 1.9, colorHex: 0x3b5e4c },
+    { id: 'ship', label: 'Steamer & Seaplane Pier', x: -11.4, z: 2.6, radius: 2.5, colorHex: 0x454f57 },
+    { id: 'outfit', label: 'Expedition Outfitter', x: -6.0, z: -2.6, radius: 2.3, colorHex: 0x2c5666 },
+    { id: 'palace', label: 'Antiquarian Congress', x: 1.4, z: -3.8, radius: 2.6, colorHex: 0xb99d66 },
+    { id: 'home', label: 'Harbor Hotel', x: 8.0, z: -0.8, radius: 2.3, colorHex: 0x7c5a44 },
+    { id: 'pub', label: 'Charter Office', x: 12.6, z: 4.6, radius: 2.4, colorHex: 0x3b5e4c },
   ];
 }
 
@@ -593,8 +593,8 @@ export class EuropeWaterfrontController {
     this.state = {
       halfWidth: WATERFRONT_HALF_WIDTH,
       halfDepth: WATERFRONT_HALF_DEPTH,
-      playerX: 0,
-      playerZ: 0.4,
+      playerX: 1.4,
+      playerZ: 1.2,
       playerHeadingRad: -Math.PI / 2,
       playerTargetX: null,
       playerTargetZ: null,
