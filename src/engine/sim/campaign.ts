@@ -545,6 +545,10 @@ export class CampaignController {
     return { ok: true };
   }
 
+  adjustTreasuryGold(delta: number): void {
+    this.state.treasuryGold = Math.max(0, Math.round(this.state.treasuryGold + delta));
+  }
+
   applyLostExpeditionPenalty(clock: SimulationClock): void {
     clock.advanceMonths(12);
     this.state.inEurope = true;

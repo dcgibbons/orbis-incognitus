@@ -2,15 +2,22 @@ import * as THREE from 'three';
 import { FogLevel } from '../types.ts';
 import type { ExpeditionState, TransportMode, WorldQueryLike } from '../types.ts';
 import {
-  animateArticulatedCharacter,
-  buildArticulatedExplorer,
   createBillowingSailGeometry,
   createLoftedHullGeometry,
   normalizeCharacterEra,
 } from './characterMesh.ts';
-import type { ArticulatedCharacter, CharacterEra } from './characterMesh.ts';
+import type { CharacterEra } from './characterMesh.ts';
 import { FOG_SURFACE_Y, OCEAN_BASE_Y, sampleSmoothTerrainY } from './chunkMesh.ts';
+import { RiggedCharacterInstance, loadGltfCached } from './gltfCharacter.ts';
 import { PALETTE } from './palette.ts';
+
+const EXPLORER_MODEL_URLS: Record<CharacterEra, string> = {
+  columbus: './models/char_knight.glb',
+  livingstone: './models/char_rogue.glb',
+  'before-the-ice': './models/char_rogue_hooded.glb',
+};
+
+const LAND_MODEL_SCALE = 0.50;
 
 function normalizeAngleDelta(from: number, to: number): number {
   let d = to - from;
@@ -53,8 +60,9 @@ export class PartyMesh {
   private activeEra: CharacterEra = 'columbus';
 
   private landGroup = new THREE.Group();
-  private landLeaders = new Map<CharacterEra, ArticulatedCharacter>();
-  private landCompanions = new Map<CharacterEra, ArticulatedCharacter>();
+  private landModels = new Map<CharacterEra, RiggedCharacterInstance>();
+  private landRequested = new Set<CharacterEra>();
+  private disposed = false;
 
   private canoeGroup = new THREE.Group();
   private canoePaddle: THREE.Group | null = null;
@@ -436,16 +444,65 @@ export class PartyMesh {
   }
 
   private buildLandParty(): void {
-    const eras: CharacterEra[] = ['columbus', 'livingstone', 'before-the-ice'];
-    for (const era of eras) {
-      const leader = buildArticulatedExplorer(era, { showOverworldPennant: true, scale: 0.86 });
-      leader.root.position.set(0.10, 0, 0);
-      const companion = buildArticulatedExplorer(era, { scale: 0.72, isCompanion: true });
-      companion.root.position.set(-0.34, 0, 0.24);
-      this.landGroup.add(leader.root, companion.root);
-      this.landLeaders.set(era, leader);
-      this.landCompanions.set(era, companion);
+    // Sleek beveled antique-brass token base beneath the rigged 3D KayKit explorer
+    const plinthGeo = this.track(new THREE.CylinderGeometry(0.32, 0.38, 0.065, 24));
+    const plinthMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xb88b3a,
+        roughness: 0.32,
+        metalness: 0.82,
+      }),
+    );
+    const plinth = new THREE.Mesh(plinthGeo, plinthMat);
+    plinth.position.y = 0.032;
+    plinth.castShadow = true;
+    plinth.receiveShadow = true;
+
+    const rimGeo = this.track(new THREE.CylinderGeometry(0.28, 0.29, 0.018, 24));
+    const rimMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x3b2d1d,
+        roughness: 0.78,
+        metalness: 0.12,
+      }),
+    );
+    const inset = new THREE.Mesh(rimGeo, rimMat);
+    inset.position.y = 0.066;
+
+    this.landGroup.add(plinth, inset);
+  }
+
+  private ensureLandModel(era: CharacterEra): void {
+    if (this.disposed) return;
+    const cached = this.landModels.get(era);
+    if (cached) {
+      for (const [k, m] of this.landModels.entries()) {
+        m.root.visible = k === this.activeEra;
+      }
+      return;
     }
+    if (this.landRequested.has(era)) return;
+    this.landRequested.add(era);
+
+    void loadGltfCached(EXPLORER_MODEL_URLS[era])
+      .then((gltf) => {
+        if (this.disposed) return;
+        const inst = new RiggedCharacterInstance(gltf, {
+          role: 'explorer',
+          scale: LAND_MODEL_SCALE,
+        });
+        // KayKit models face +Z; PartyMesh uses +X forward.
+        inst.root.rotation.y = Math.PI / 2;
+        inst.root.position.y = 0.068;
+        inst.root.visible = this.activeEra === era;
+        this.landGroup.add(inst.root);
+        this.landModels.set(era, inst);
+      })
+      .catch(() => {
+        if (!this.disposed) {
+          this.landRequested.delete(era);
+        }
+      });
   }
 
   private buildCanoe(): void {
@@ -503,11 +560,11 @@ export class PartyMesh {
     this.caravelGroup.visible = this.activeEra === 'columbus';
     this.steamLaunchGroup.visible = this.activeEra === 'livingstone';
     this.researchSteamerGroup.visible = this.activeEra === 'before-the-ice';
-    for (const [era, ch] of this.landLeaders.entries()) {
-      ch.root.visible = era === this.activeEra;
+    for (const [k, m] of this.landModels.entries()) {
+      m.root.visible = k === this.activeEra;
     }
-    for (const [era, ch] of this.landCompanions.entries()) {
-      ch.root.visible = era === this.activeEra;
+    if (this.activeMode === 'land') {
+      this.ensureLandModel(this.activeEra);
     }
   }
 
@@ -516,6 +573,9 @@ export class PartyMesh {
     this.shipGroup.visible = mode === 'ship';
     this.landGroup.visible = mode === 'land';
     this.canoeGroup.visible = mode === 'canoe';
+    if (mode === 'land') {
+      this.ensureLandModel(this.activeEra);
+    }
   }
 
   update(
@@ -602,10 +662,11 @@ export class PartyMesh {
       this.visualRoot.position.y = 0;
       this.visualRoot.rotation.x = 0;
       this.visualRoot.rotation.z = 0;
-      const leader = this.landLeaders.get(this.activeEra);
-      const companion = this.landCompanions.get(this.activeEra);
-      if (leader) animateArticulatedCharacter(leader, moving, timeSeconds, 1.0);
-      if (companion) animateArticulatedCharacter(companion, moving, timeSeconds + 0.55, 1.05);
+      const model = this.landModels.get(this.activeEra);
+      if (model) {
+        model.setState(moving ? 'walk' : 'idle');
+        model.update(dtSeconds);
+      }
     }
 
     const ringScale = this.currentScale * (1 + 0.09 * Math.sin(timeSeconds * 3.0));
@@ -636,13 +697,13 @@ export class PartyMesh {
   }
 
   dispose(): void {
+    this.disposed = true;
     for (const g of this.geometries) g.dispose();
     for (const m of this.materials) m.dispose();
+    for (const inst of this.landModels.values()) inst.dispose();
     this.geometries = [];
     this.materials = [];
-    for (const ch of this.landLeaders.values()) ch.dispose();
-    for (const ch of this.landCompanions.values()) ch.dispose();
-    this.landLeaders.clear();
-    this.landCompanions.clear();
+    this.landModels.clear();
+    this.landRequested.clear();
   }
 }

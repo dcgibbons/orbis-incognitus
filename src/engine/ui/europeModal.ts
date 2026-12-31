@@ -173,6 +173,7 @@ export class EuropeModal {
   private readonly callbacks: EuropeModalCallbacks;
 
   private readonly eyebrowEl: HTMLElement;
+  private readonly plateImgEl: HTMLImageElement;
   private readonly titleEl: HTMLElement;
   private readonly subtitleEl: HTMLElement;
   private readonly closeBtn: HTMLButtonElement;
@@ -258,6 +259,15 @@ export class EuropeModal {
     this.card.setAttribute('role', 'dialog');
     this.card.setAttribute('aria-modal', 'true');
     this.card.setAttribute('aria-labelledby', 'europe-modal-title');
+
+    // --- Illustrated Plate Vignette (lazy-loaded only once modal opens) ---
+    const plate = createEl('div', 'modal-plate');
+    this.plateImgEl = createEl('img', 'modal-plate-img');
+    this.plateImgEl.alt = '';
+    this.plateImgEl.loading = 'lazy';
+    this.plateImgEl.decoding = 'async';
+    this.plateImgEl.draggable = false;
+    plate.append(this.plateImgEl, createEl('div', 'modal-plate-fade'));
 
     // --- Header ---
     const header = createEl('div', 'modal-header');
@@ -683,7 +693,7 @@ export class EuropeModal {
     footerRight.append(this.footerWalkBtn, this.footerCloseBtn);
     footer.append(this.footerHintEl, footerRight);
 
-    this.card.append(header, this.tabListEl, ruleTop, body, ruleBottom, footer);
+    this.card.append(plate, header, this.tabListEl, ruleTop, body, ruleBottom, footer);
     this.backdrop.appendChild(this.card);
     host.appendChild(this.backdrop);
 
@@ -963,6 +973,17 @@ export class EuropeModal {
         panel.hidden = !active;
       }
     }
+    if (this.openState) {
+      const nextPlate =
+        this.activeTab === 'pub'
+          ? './art/plate_tavern.jpg'
+          : this.activeTab === 'outfit' || this.activeTab === 'ship'
+            ? './art/plate_outfitter.jpg'
+            : './art/plate_court.jpg';
+      if (this.plateImgEl.getAttribute('src') !== nextPlate) {
+        this.plateImgEl.src = nextPlate;
+      }
+    }
   }
 
   private readonly handleTabListKeyDown = (event: KeyboardEvent): void => {
@@ -996,7 +1017,7 @@ export class EuropeModal {
 
     const expWrap = createEl('div', 'court-callout is-neutral');
     expWrap.appendChild(createEl('span', 'hud-micro-label', 'Experience'));
-    const expRow = createEl('div', 'europe-home-actions');
+    const expRow = createEl('div', 'europe-home-actions europe-exp-row');
 
     const demoBtn = createEl(
       'button',

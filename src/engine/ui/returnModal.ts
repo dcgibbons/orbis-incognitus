@@ -25,6 +25,7 @@ export class ReturnModal {
   private readonly card: HTMLDivElement;
   private readonly callbacks: ReturnModalCallbacks;
 
+  private readonly plateImgEl: HTMLImageElement;
   private readonly eyebrowEl: HTMLElement;
   private readonly headlineEl: HTMLElement;
   private readonly dateEl: HTMLElement;
@@ -54,6 +55,14 @@ export class ReturnModal {
     this.card.setAttribute('role', 'dialog');
     this.card.setAttribute('aria-modal', 'true');
     this.card.setAttribute('aria-labelledby', 'return-modal-title');
+
+    const plate = createEl('div', 'modal-plate');
+    this.plateImgEl = createEl('img', 'modal-plate-img');
+    this.plateImgEl.alt = '';
+    this.plateImgEl.loading = 'lazy';
+    this.plateImgEl.decoding = 'async';
+    this.plateImgEl.draggable = false;
+    plate.append(this.plateImgEl, createEl('div', 'modal-plate-fade'));
 
     const header = createEl('div', 'modal-header modal-header--center');
     const titleWrap = createEl('div', 'modal-title-wrap');
@@ -101,7 +110,7 @@ export class ReturnModal {
 
     footer.append(this.inspectBtn, this.sailBtn);
 
-    this.card.append(header, ruleTop, body, ruleBottom, footer);
+    this.card.append(plate, header, ruleTop, body, ruleBottom, footer);
     this.backdrop.appendChild(this.card);
     host.appendChild(this.backdrop);
   }
@@ -111,6 +120,9 @@ export class ReturnModal {
       this.lastFocusedEl = document.activeElement;
     }
 
+    if (this.plateImgEl.getAttribute('src') !== './art/plate_court.jpg') {
+      this.plateImgEl.src = './art/plate_court.jpg';
+    }
     const isLost = summary.reason === 'expedition_lost';
     this.card.classList.toggle('is-lost', isLost);
     this.eyebrowEl.textContent = isLost ? '◆ EXPEDITION LOST ◆' : '◆ OLD WORLD RETURN ◆';

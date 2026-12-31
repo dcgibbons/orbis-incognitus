@@ -37,6 +37,7 @@ import {
   createFieldPullSession,
   extractFieldPull,
   fireSonarPulse,
+  fireSpyglassScan,
   getSonarCooldownSec,
   pushFieldPullLayer,
   stepSonarPulses,
@@ -46,6 +47,16 @@ import {
   type SonarEcho,
   type SonarPulseState,
 } from './engine/sim/fieldOps.ts';
+import {
+  getCharterDef,
+  isCharterId,
+  loadMetaArchive,
+  recordMilestone,
+  recordRunOutcome,
+  setSelectedCharter,
+  type CharterPerkId,
+  type MetaArchiveState,
+} from './engine/sim/metaArchive.ts';
 import { createInitialExplorerHealth } from './engine/sim/livingstoneHealth.ts';
 import { buildRumorGraph, countDiscoveredRumors, querySettlementRumor } from './engine/sim/rumorGraph.ts';
 import { TipsController, type TipId } from './engine/sim/tips.ts';
@@ -98,8 +109,6 @@ import { TitleScreen } from './engine/ui/titleScreen.ts';
 import { TransferModal } from './engine/ui/transferModal.ts';
 import { VillageBar } from './engine/ui/villageBar.ts';
 import { WaterfrontBar } from './engine/ui/waterfrontBar.ts';
-import { IllustratedPortStage } from './engine/ui/portStage.ts';
-import { IllustratedVillageStage } from './engine/ui/villageStage.ts';
 import { WorldCalloutOverlay } from './engine/ui/worldCallouts.ts';
 import { WorldMap } from './engine/world/worldMap.ts';
 import {
@@ -185,6 +194,48 @@ async function bootstrap(): Promise<void> {
   let fieldPullSession: FieldPullSession | null = null;
   let fieldPullTarget: FieldPullTarget | null = null;
   const fieldOpsRng = new SeededRng('orbis-field-ops-1920');
+  let metaArchive: MetaArchiveState = loadMetaArchive();
+  let activeCharterId: CharterPerkId = metaArchive.selectedCharter;
+  let runOutcomeRecorded = false;
+  let runCheatUsed = false;
+  let runDemoUsed = false;
+  const canRecordMeta = (): boolean =>
+    !expedition.isDemoMode() && !runDemoUsed && !runCheatUsed;
+  const buildMetaSaveFields = () => ({
+    charterId: activeCharterId,
+    metaFlags: {
+      outcomeRecorded: runOutcomeRecorded,
+      cheatUsed: runCheatUsed,
+      demoUsed: runDemoUsed,
+    },
+  });
+  const exitObserverDemo = (): void => {
+    if (!expedition.isDemoMode()) return;
+    expedition.setDemoMode(false);
+    observerVillagePhase = null;
+    observerVillageTimer = 0;
+    observerEuropeTimer = 0;
+    hud.showToast('MANUAL CONTROL', 'Observer demo ended — helm is yours.', 'discovery');
+  };
+  const maybeRecordColumbusAudience = (verdict: ReturnType<CampaignController['evaluateCourtAudience']>): void => {
+    if (!(verdict.isEndgame1540 || verdict.isViceroyVictory)) return;
+    if (runOutcomeRecorded || !canRecordMeta()) return;
+    runOutcomeRecorded = true;
+    const rRes = recordRunOutcome(metaArchive, {
+      episodeId: 'columbus',
+      victory: verdict.isViceroyVictory || verdict.ratings.overallPct >= 50,
+      score: verdict.ratings.totalPoints,
+      empireClaimed: Boolean(expedition.state.incaEmpireClaimed),
+    });
+    metaArchive = rRes.state;
+    if (rRes.newCurios.length > 0) {
+      hud.showToast(
+        'ATLAS CURIO UNLOCKED',
+        rRes.newCurios.map((c) => `${c.icon} ${c.name}`).join(' · '),
+        'discovery',
+      );
+    }
+  };
   const worldCallouts = new WorldCalloutOverlay(hudHost);
   const mapTooltip = new MapTooltip(hudHost);
   const tips = new TipsController();
@@ -282,8 +333,6 @@ async function bootstrap(): Promise<void> {
   let titleScreen: TitleScreen;
   let villageBar: VillageBar;
   let waterfrontBar: WaterfrontBar;
-  let portStage: IllustratedPortStage;
-  let villageStage: IllustratedVillageStage;
   let input: InputController;
   let wasPausedBeforeModal = false;
   let wasPausedBeforeVillage = false;
@@ -305,10 +354,11 @@ async function bootstrap(): Promise<void> {
     isModernEpisode(activeEpisodeId) && colonialPort ? colonialPort : waterfront;
   waterfront.resetAtBuilding('palace');
   renderer.setSceneMode('europe');
-  renderer.updateWaterfrontScene(waterfront.state, 0);
 
   const enterWaterfrontBuilding = (id: WaterfrontBuildingId): void => {
     audio.unlock();
+    if (isAnyModalOpen()) return;
+    exitObserverDemo();
     if (isModernEpisode(activeEpisodeId) && colonialPort) {
       if (id === 'ship') {
         audio.playSteamWhistle();
@@ -342,35 +392,20 @@ async function bootstrap(): Promise<void> {
     openEuropeModal(id);
   };
 
-  portStage = new IllustratedPortStage(canvasHost, {
+  renderer.setPortCallbacks({
     onWalkToBuilding: (id) => {
       audio.unlock();
+      if (isAnyModalOpen()) return;
+      exitObserverDemo();
       getActiveWaterfront().moveToBuilding(id);
     },
-    onEnterBuilding: (id) => enterWaterfrontBuilding(id),
-    onClickPromenade: (x, z) => {
-      audio.unlock();
-      if (!isAnyModalOpen()) {
-        getActiveWaterfront().setTarget(x, z);
-      }
+    onEnterBuilding: (id) => {
+      if (isAnyModalOpen()) return;
+      exitObserverDemo();
+      enterWaterfrontBuilding(id);
     },
   });
-  portStage.setVisible(true);
-  portStage.sync(waterfront.state, 0, false);
-
-  villageStage = new IllustratedVillageStage(canvasHost, {
-    onClickFloor: (x, z) => {
-      audio.unlock();
-      if (isAnyModalOpen() || sceneMode !== 'village' || !activeVillage) return;
-      if (expedition.isDemoMode()) {
-        expedition.setDemoMode(false);
-        observerVillagePhase = null;
-        observerVillageTimer = 0;
-        hud.showToast('MANUAL CONTROL', 'Observer demo ended — helm is yours.', 'discovery');
-      }
-      activeVillage.setTarget(x, z);
-    },
-  });
+  renderer.updateWaterfrontScene(waterfront.state, 0, false);
 
   const onPortDoorwayKeyDown = (ev: KeyboardEvent): void => {
     if (sceneMode !== 'europe' || isAnyModalOpen()) return;
@@ -423,15 +458,12 @@ async function bootstrap(): Promise<void> {
     }
     if (next !== 'village') {
       villageBar?.close();
-      villageStage?.setVisible(false);
-    } else {
-      villageStage?.setVisible(true);
     }
     if (next !== 'europe') {
       waterfrontBar?.close();
-      portStage?.setVisible(false);
+      renderer.setInteriorInteractive(false);
     } else {
-      portStage?.setVisible(true);
+      renderer.setInteriorInteractive(!titleScreen?.isOpen() && !isAnyModalOpen());
     }
     if (next !== 'overworld') {
       mapTooltip?.hide();
@@ -542,6 +574,18 @@ async function bootstrap(): Promise<void> {
       audio.playHazard();
     }
     const sites = world.data.fieldSites ?? [];
+    if (!runOutcomeRecorded && canRecordMeta()) {
+      runOutcomeRecorded = true;
+      const runRes = recordRunOutcome(metaArchive, {
+        episodeId: 'before-the-ice',
+        victory: outcome === 'victory',
+        score: beforeIceStatus.score,
+      });
+      metaArchive = runRes.state;
+      if (runRes.newCurios.length > 0) {
+        hud.showToast('ATLAS CURIO UNLOCKED', runRes.newCurios.map((c) => `${c.icon} ${c.name}`).join(' · '), 'discovery');
+      }
+    }
     expeditionEndModal.open({
       outcome,
       headline,
@@ -643,35 +687,80 @@ async function bootstrap(): Promise<void> {
   };
 
   const handleSonarPulse = (): void => {
-    if (activeEpisodeId !== 'before-the-ice' || !beforeIceStatus) return;
     if (sceneMode !== 'overworld' || titleScreen.isOpen() || expeditionEndModal.isOpen()) return;
     if (isAnyModalOpen()) return;
     if (sonarCooldown > 0) return;
 
     const isSea = expedition.state.mode === 'ship';
-    const { pulse, bearingHint } = fireSonarPulse(
+    const charter = getCharterDef(activeCharterId);
+
+    if (activeEpisodeId === 'before-the-ice' && beforeIceStatus) {
+      const { pulse, bearingHint } = fireSonarPulse(
+        world,
+        expedition.state.x,
+        expedition.state.y,
+        isSea,
+        expedition.inventory,
+        nextSonarPulseId++,
+        beforeIceStatus,
+        charter.scanRangeMultiplier,
+      );
+      sonarPulses.push(pulse);
+      sonarCooldown = getSonarCooldownSec(beforeIceStatus);
+      if (bearingHint) {
+        sonarBearingHint = bearingHint;
+      }
+      audio.playSonarPing();
+      const label = isSea
+        ? `SONAR ${Math.round(pulse.maxRadius)}t`
+        : `SURVEY ${Math.round(pulse.maxRadius)}t`;
+      worldCallouts.spawn(expedition.state.x, 1.4, expedition.state.y, label, 'echo');
+      if (pulse.pendingEchoes.length === 0 && bearingHint) {
+        hud.showToast(
+          'FAINT RESONANCE',
+          `Follow the golden chevron toward ${bearingHint.label}.`,
+          'discovery',
+        );
+      }
+      return;
+    }
+
+    // Episodes I & II: Spyglass / Scouting sweep
+    const { pulse, bearingHint } = fireSpyglassScan(
       world,
       expedition.state.x,
       expedition.state.y,
       isSea,
-      expedition.inventory,
       nextSonarPulseId++,
-      beforeIceStatus,
+      charter.scanRangeMultiplier,
     );
     sonarPulses.push(pulse);
-    sonarCooldown = getSonarCooldownSec(beforeIceStatus);
+    sonarCooldown = 1.6;
     if (bearingHint) {
       sonarBearingHint = bearingHint;
     }
-    audio.playSonarPing();
-    const label = isSea ? `SONAR ${pulse.maxRadius}t` : `SURVEY ${pulse.maxRadius}t`;
-    worldCallouts.spawn(expedition.state.x, 1.4, expedition.state.y, label, 'echo');
-    if (pulse.pendingEchoes.length === 0 && bearingHint) {
+    audio.playCompassTick();
+    worldCallouts.spawn(
+      expedition.state.x,
+      1.4,
+      expedition.state.y,
+      `SPYGLASS ${Math.round(pulse.maxRadius)}t`,
+      'echo',
+    );
+    if (pulse.pendingEchoes.length > 0) {
       hud.showToast(
-        'FAINT RESONANCE',
+        'HORIZON SPOTTED',
+        `${pulse.pendingEchoes.length} uncharted sign${pulse.pendingEchoes.length === 1 ? '' : 's'} sighted ahead.`,
+        'discovery',
+      );
+    } else if (bearingHint) {
+      hud.showToast(
+        'DISTANT BEARING',
         `Follow the golden chevron toward ${bearingHint.label}.`,
         'discovery',
       );
+    } else {
+      hud.showToast('CLEAR HORIZON', 'No uncharted settlements or mines within spyglass range.', 'discovery');
     }
   };
 
@@ -791,6 +880,14 @@ async function bootstrap(): Promise<void> {
         renderer.updateDirtyChunks(world.consumeDirtyChunks());
         renderer.refreshMegaliths(beforeIceStatus.triangulated);
         renderer.refreshStructures();
+        let curioSuffix = '';
+        if (canRecordMeta()) {
+          const mRes = recordMilestone(metaArchive, { megalithsDecodedDelta: 1 });
+          metaArchive = mRes.state;
+          if (mRes.newCurios.length > 0) {
+            curioSuffix = ` · ★ Curio: ${mRes.newCurios.map((c) => c.name).join(', ')}`;
+          }
+        }
         worldCallouts.spawn(
           expedition.state.x,
           1.9,
@@ -807,7 +904,7 @@ async function bootstrap(): Promise<void> {
           x: tc.x,
           y: tc.y,
         });
-        hud.showToast(res.headline, res.detail, 'discovery');
+        hud.showToast(res.headline, `${res.detail}${curioSuffix}`, 'discovery');
         fieldPullSession = null;
         fieldPullTarget = null;
         fieldPullBar.close();
@@ -953,6 +1050,19 @@ async function bootstrap(): Promise<void> {
     } else {
       audio.playHazard();
     }
+    if (!runOutcomeRecorded && canRecordMeta()) {
+      runOutcomeRecorded = true;
+      const runRes = recordRunOutcome(metaArchive, {
+        episodeId: 'livingstone',
+        victory: outcome === 'victory',
+        score: livingstoneStatus.score,
+        royalRelicRecovered: livingstoneStatus.relicRecovered,
+      });
+      metaArchive = runRes.state;
+      if (runRes.newCurios.length > 0) {
+        hud.showToast('ATLAS CURIO UNLOCKED', runRes.newCurios.map((c) => `${c.icon} ${c.name}`).join(' · '), 'discovery');
+      }
+    }
     expeditionEndModal.open({
       outcome,
       headline,
@@ -1025,7 +1135,6 @@ async function bootstrap(): Promise<void> {
     colonialPort.resetAtBuilding(null);
     setSceneMode('europe');
     waterfrontBar.open(colonialPort.state);
-    renderer.updateWaterfrontScene(colonialPort.state, interiorElapsed);
     audio.playSteamWhistle();
     hud.showToast(
       hub.label.toUpperCase(),
@@ -1105,11 +1214,12 @@ async function bootstrap(): Promise<void> {
     seed: string,
     difficulty: DifficultyLevel,
     demoMode: boolean,
+    charterId?: CharterPerkId,
   ): Promise<void> => {
     if (loadingEpisode) return;
     loadingEpisode = true;
     try {
-      await loadEpisodeFreshInner(episodeId, worldMode, seed, difficulty, demoMode);
+      await loadEpisodeFreshInner(episodeId, worldMode, seed, difficulty, demoMode, charterId);
     } finally {
       loadingEpisode = false;
     }
@@ -1121,8 +1231,62 @@ async function bootstrap(): Promise<void> {
     seed: string,
     difficulty: DifficultyLevel,
     demoMode: boolean,
+    charterId?: CharterPerkId,
   ): Promise<void> => {
     activeEpisodeId = episodeId;
+    activeCharterId = charterId ?? metaArchive.selectedCharter;
+    runOutcomeRecorded = false;
+    runCheatUsed = false;
+    runDemoUsed = demoMode;
+    const activeCharter = getCharterDef(activeCharterId);
+    const applyCharterToStart = (): void => {
+      const inv = expedition.inventory;
+      if (activeCharter.startingGoldMultiplier < 1.0) {
+        if (episodeId === 'columbus') {
+          const tGold = campaign.getState().treasuryGold;
+          const delta = Math.round(tGold * (1 - activeCharter.startingGoldMultiplier));
+          if (delta > 0) campaign.adjustTreasuryGold(-delta);
+        } else if (inv.raw.gold > 0) {
+          const delta = Math.round(inv.raw.gold * (1 - activeCharter.startingGoldMultiplier));
+          if (delta > 0) inv.spendGold(delta);
+        }
+      }
+      if (activeCharter.startingFoodMultiplier > 1.0 && inv.raw.foodWeeks > 0) {
+        const bonus = Math.round(inv.raw.foodWeeks * (activeCharter.startingFoodMultiplier - 1));
+        if (bonus > 0) inv.addFood(bonus);
+      }
+      if (activeCharter.bonusTradeGoods > 0) {
+        if (episodeId === 'columbus') {
+          inv.addGoods(activeCharter.bonusTradeGoods);
+        } else {
+          inv.addItem({
+            id: `charter-beads-${Date.now()}`,
+            name: 'Envoy Trade Beads',
+            kind: 'gift',
+            weight: 2,
+            value: 20,
+            tags: ['gift'],
+          });
+        }
+      }
+      expedition.state.inventory = inv.getState();
+      if (activeCharter.revealBonus > 0) {
+        const baseReveal = expedition.state.mode === 'ship' ? 8 : 6;
+        world.revealRadius(
+          Math.floor(expedition.state.x),
+          Math.floor(expedition.state.y),
+          baseReveal + activeCharter.revealBonus,
+        );
+      }
+      if (activeCharter.id !== 'standard') {
+        journal.addEntry({
+          dateLabel: clock.getDateLabel(),
+          category: 'diary',
+          title: `Active Charter: ${activeCharter.name}`,
+          detail: `${activeCharter.bonus} (${activeCharter.tradeoff}).`,
+        });
+      }
+    };
     clearFieldOpsState();
     tips.configureForDifficulty(difficulty);
     fogEnabled = true;
@@ -1169,6 +1333,7 @@ async function bootstrap(): Promise<void> {
       currentMonth = 4;
       expedition = new ExpeditionController(world, epDef, events, journal, clock);
       campaign.setDifficulty(difficulty);
+      applyCharterToStart();
       journal.addEntry({
         dateLabel: clock.getDateLabel(),
         category: 'diary',
@@ -1253,6 +1418,7 @@ async function bootstrap(): Promise<void> {
       currentMonth = 4;
       expedition = new ExpeditionController(world, epDef, events, journal, clock);
       campaign.setDifficulty(difficulty);
+      applyCharterToStart();
       journal.addEntry({
         dateLabel: clock.getDateLabel(),
         category: 'diary',
@@ -1319,13 +1485,14 @@ async function bootstrap(): Promise<void> {
       world,
       difficulty,
     );
+    applyCharterToStart();
     expedition.restoreExpeditionState({ ...expedition.state });
     journal.addEntry({
       dateLabel: clock.getDateLabel(),
       category: 'diary',
       title: 'Royal Commission — Seville, 1492',
       detail:
-        'Docked on the Spanish waterfront with 4 ships, 100 men, 52 weeks of food, 300 trade goods, and 220g in your treasury. Visit the Outfitters, Palace, Home, or Pub, or board your flagship to set sail.',
+        `Docked on the Spanish waterfront with ${expedition.inventory.raw.ships} ships, ${expedition.inventory.raw.men} men, ${Math.round(expedition.inventory.raw.foodWeeks)} weeks of food, ${expedition.inventory.raw.goods} trade goods, and ${campaign.getState().treasuryGold}g in your treasury. Visit the Outfitters, Palace, Home, or Pub, or board your flagship to set sail.`,
     });
     renderer.setWorld(world, COLUMBUS_DEF);
     renderer.setMonth(currentMonth);
@@ -1335,7 +1502,6 @@ async function bootstrap(): Promise<void> {
     lastEuropeBuilding = 'palace';
     waterfront.resetAtBuilding('palace');
     setSceneMode('europe');
-    renderer.updateWaterfrontScene(waterfront.state, interiorElapsed);
     syncVillageVisibility();
 
     titleScreen.close();
@@ -1374,7 +1540,6 @@ async function bootstrap(): Promise<void> {
     waterfront.resetAtBuilding(atBuilding);
     setSceneMode('europe');
     waterfrontBar.open(waterfront.state);
-    renderer.updateWaterfrontScene(waterfront.state, interiorElapsed);
     syncHud();
   };
 
@@ -1640,6 +1805,10 @@ async function bootstrap(): Promise<void> {
       }
 
       refreshCachedPubSave(targetEpisodeId);
+      activeCharterId = isCharterId(snapshot.charterId) ? snapshot.charterId : 'standard';
+      runOutcomeRecorded = Boolean(snapshot.metaFlags?.outcomeRecorded);
+      runCheatUsed = Boolean(snapshot.metaFlags?.cheatUsed);
+      runDemoUsed = Boolean(snapshot.metaFlags?.demoUsed);
       const nextBathymetry =
         targetEpisodeId === 'before-the-ice' && beforeIceStatus
           ? beforeIceStatus.bathymetryActive
@@ -1707,6 +1876,10 @@ async function bootstrap(): Promise<void> {
       hud.showToast('NO VILLAGE NEARBY', 'Approach a native village to make contact.', 'hazard');
       return;
     }
+    const charterMoodBonus = getCharterDef(activeCharterId).initialVillageMoodBonus;
+    if (charterMoodBonus > 0) {
+      session.applyInitialMoodBonus(charterMoodBonus);
+    }
     const st = session.getState();
     wasPausedBeforeVillage = clock.getState().paused;
     if (!clock.getState().paused) {
@@ -1723,6 +1896,13 @@ async function bootstrap(): Promise<void> {
     const rng = new SeededRng(`village-${st.settlementId}-${villageRngSeq++}`);
     activeVillage = new VillageSceneController(session, activeDef, rng, {
       getPlayerMen: () => expedition.inventory.raw.men,
+      getPlayerHp: () => (expedition.state.health ? expedition.state.health.hp : null),
+      onPlayerHpDamage: (amount) => {
+        if (!expedition.state.health) return 0;
+        const nextHp = Math.max(0, expedition.state.health.hp - amount);
+        expedition.state.health.hp = nextHp;
+        return nextHp;
+      },
       onBump: (alarm, message, triggeredCombat) => {
         events.emit({
           type: 'villageBump',
@@ -1732,7 +1912,10 @@ async function bootstrap(): Promise<void> {
         });
         if (triggeredCombat) {
           audio.playCombat(false);
-          hud.showToast('VILLAGE ALARM!', 'Warriors draw their weapons! Press Space to strike.', 'hazard');
+          const combatMsg = activeDef.actionPolicy.allowConquest
+            ? 'Warriors draw their weapons! Press Space to strike.'
+            : 'Warriors turn hostile! Press Space to defend yourself, Amaze to stun, or walk to the edge to retreat.';
+          hud.showToast('VILLAGE ALARM!', combatMsg, 'hazard');
         }
         if (activeVillage) {
           villageBar.update(session.getState(), activeVillage.state, expedition.inventory.getState());
@@ -1785,7 +1968,6 @@ async function bootstrap(): Promise<void> {
         st.cultureCode === CultureId.INCA_CAPITAL &&
         Boolean(livingstoneStatus && !livingstoneStatus.relicRecovered),
     });
-    renderer.updateVillageScene(activeVillage.state, interiorElapsed);
     syncHud();
   };
 
@@ -2451,6 +2633,7 @@ async function bootstrap(): Promise<void> {
         worldMode: currentWorldMode,
         seed: currentSeed,
         episodeId: activeEpisodeId,
+        ...buildMetaSaveFields(),
         clock,
         expedition,
         campaign,
@@ -2478,6 +2661,7 @@ async function bootstrap(): Promise<void> {
         worldMode: currentWorldMode,
         seed: currentSeed,
         episodeId: activeEpisodeId,
+        ...buildMetaSaveFields(),
         clock,
         expedition,
         campaign,
@@ -2556,43 +2740,14 @@ async function bootstrap(): Promise<void> {
   waterfrontBar = new WaterfrontBar(hudHost, {
     onWalkToBuilding: (id) => {
       audio.unlock();
+      if (isAnyModalOpen()) return;
+      exitObserverDemo();
       getActiveWaterfront().moveToBuilding(id);
     },
-    onEnterBuilding: (id) => {
-      audio.unlock();
-      if (isModernEpisode(activeEpisodeId) && colonialPort) {
-        if (id === 'ship') {
-          audio.playSteamWhistle();
-          waterfrontBar.close();
-          setSceneMode('overworld');
-          restorePauseAfterModal();
-          maybeShowTip(
-            activeEpisodeId === 'before-the-ice' ? 'ep3_sonar_pulse' : 'ep2_pack_and_bearings',
-          );
-          syncHud();
-          return;
-        }
-        if (id === 'home') {
-          restAtColonialHarborInn();
-          return;
-        }
-        colonialPort.resetAtBuilding(id);
-        portModal.open(
-          id === 'outfit'
-            ? 'trade'
-            : id === 'pub'
-              ? 'travel'
-              : activeEpisodeId === 'before-the-ice' && id === 'palace'
-                ? 'dossier'
-                : 'save',
-        );
-        syncHud();
-        return;
-      }
-      lastEuropeBuilding = id;
-      openEuropeModal(id);
-    },
+    onEnterBuilding: (id) => enterWaterfrontBuilding(id),
     onSetSail: () => {
+      if (isAnyModalOpen()) return;
+      exitObserverDemo();
       if (isModernEpisode(activeEpisodeId)) {
         audio.playSteamWhistle();
         waterfrontBar.close();
@@ -2690,7 +2845,13 @@ async function bootstrap(): Promise<void> {
       audio.unlock();
       if (!activeVillage) return;
       const hit = activeVillage.playerStrike();
-      if (!hit.hit) {
+      if (hit.blockedByPolicy) {
+        hud.showToast(
+          'PEACEFUL EXPEDITION',
+          'You may only strike in self-defense if villagers turn hostile.',
+          'hazard',
+        );
+      } else if (!hit.hit) {
         hud.showToast('OUT OF RANGE', 'Move closer to a warrior to strike.', 'hazard');
       }
       syncVillageBar();
@@ -2769,6 +2930,10 @@ async function bootstrap(): Promise<void> {
       const res = acceptItemOffer(settlement, neg, expedition.inventory, rumorGraph, world);
       expedition.state.inventory = expedition.inventory.getState();
       if (res.accepted) {
+        s.syncFromSettlement();
+        const synced = s.getState();
+        activeVillage.state.alarm = synced.alarm;
+        activeVillage.state.mood = synced.mood;
         audio.playTrade();
         activeVillage.triggerGiftVisual();
         if (res.clueUnlocked) {
@@ -2801,6 +2966,15 @@ async function bootstrap(): Promise<void> {
       const s = expedition.getActiveEncounter();
       if (!s || !activeVillage) return;
       const st = s.getState();
+      if (st.alarm >= 3) {
+        audio.playHazard();
+        hud.showToast(
+          'VILLAGE ALARMED',
+          'Calm the village with a gift or Amaze before requesting help.',
+          'hazard',
+        );
+        return;
+      }
       const settlement = world.data.settlements.find((x) => x.id === st.settlementId);
       if (!settlement) return;
       const res = buyVillageLocalGood(
@@ -2822,7 +2996,17 @@ async function bootstrap(): Promise<void> {
     },
     onBuyVillageFood: () => {
       audio.unlock();
-      if (!isModernEpisode(activeEpisodeId) || !activeVillage || activeVillage.state.inCombat) return;
+      const s = expedition.getActiveEncounter();
+      if (!isModernEpisode(activeEpisodeId) || !s || !activeVillage || activeVillage.state.inCombat) return;
+      if (s.getState().alarm >= 3) {
+        audio.playHazard();
+        hud.showToast(
+          'VILLAGE ALARMED',
+          'Calm the village with a gift or Amaze before requesting help.',
+          'hazard',
+        );
+        return;
+      }
       if (expedition.inventory.raw.gold < 20) {
         audio.playHazard();
         hud.showToast('INSUFFICIENT FUNDS', 'Need 20g to buy 8 weeks of provisions.', 'hazard');
@@ -2839,6 +3023,16 @@ async function bootstrap(): Promise<void> {
     },
     onRestAtVillage: () => {
       audio.unlock();
+      const s = expedition.getActiveEncounter();
+      if (s && s.getState().alarm >= 3) {
+        audio.playHazard();
+        hud.showToast(
+          'VILLAGE ALARMED',
+          'Calm the village with a gift or Amaze before requesting help.',
+          'hazard',
+        );
+        return;
+      }
       const res = expedition.restAtCamp('village');
       if (res.ok) {
         audio.playRestHeal();
@@ -2855,6 +3049,15 @@ async function bootstrap(): Promise<void> {
       const s = expedition.getActiveEncounter();
       if (!s || !activeVillage) return;
       const st = s.getState();
+      if (st.alarm >= 3) {
+        audio.playHazard();
+        hud.showToast(
+          'VILLAGE ALARMED',
+          'Calm the village with a gift or Amaze before requesting help.',
+          'hazard',
+        );
+        return;
+      }
       const node = querySettlementRumor(rumorGraph, st.settlementId, world);
       if (node) {
         audio.playDiscovery('village');
@@ -2928,6 +3131,7 @@ async function bootstrap(): Promise<void> {
       const verdict = campaign.evaluateCourtAudience(expedition.state, world, clock);
       expedition.syncClockCursor();
       audio.playCourtFanfare(verdict.promoted, verdict.jailedMonths > 0);
+      maybeRecordColumbusAudience(verdict);
       events.emit({ type: 'campaignUpdated', campaign: campaign.getState() });
       journal.addEntry({
         dateLabel: clock.getDateLabel(),
@@ -2964,6 +3168,7 @@ async function bootstrap(): Promise<void> {
         worldMode: currentWorldMode,
         seed: currentSeed,
         episodeId: activeEpisodeId,
+        ...buildMetaSaveFields(),
         clock,
         expedition,
         campaign,
@@ -3003,6 +3208,7 @@ async function bootstrap(): Promise<void> {
         worldMode: currentWorldMode,
         seed: currentSeed,
         episodeId: activeEpisodeId,
+        ...buildMetaSaveFields(),
         clock,
         expedition,
         campaign,
@@ -3030,6 +3236,7 @@ async function bootstrap(): Promise<void> {
     onSetSail: departEuropeToSea,
     onDiscoverAll: () => {
       audio.unlock();
+      runCheatUsed = true;
       const count = expedition.discoverEverything();
       fogEnabled = false;
       renderer.setFogEnabled(false);
@@ -3046,6 +3253,7 @@ async function bootstrap(): Promise<void> {
     },
     onToggleDemo: (next: boolean) => {
       audio.unlock();
+      if (next) runDemoUsed = true;
       expedition.setDemoMode(next);
       if (next) {
         if (campaign.getState().inEurope) {
@@ -3297,7 +3505,23 @@ async function bootstrap(): Promise<void> {
         'discovery',
       );
     }
-    hud.showToast(ev.payload.title, `${ev.payload.detail}${pts}`, 'discovery');
+    let curioSuffix = '';
+    if (canRecordMeta()) {
+      const patch =
+        ev.payload.kind === 'village'
+          ? { villagesVisitedDelta: 1 }
+          : ev.payload.kind === 'landmark' || ev.payload.kind === 'mine'
+            ? { landmarksFoundDelta: 1 }
+            : null;
+      if (patch) {
+        const mRes = recordMilestone(metaArchive, patch);
+        metaArchive = mRes.state;
+        if (mRes.newCurios.length > 0) {
+          curioSuffix = ` · ★ Curio: ${mRes.newCurios.map((c) => `${c.icon} ${c.name}`).join(', ')}`;
+        }
+      }
+    }
+    hud.showToast(ev.payload.title, `${ev.payload.detail}${pts}${curioSuffix}`, 'discovery');
     syncHud();
   });
 
@@ -3366,10 +3590,18 @@ async function bootstrap(): Promise<void> {
   });
 
   events.on('encounterOutcome', (ev) => {
+    let curioSuffix = '';
     if (ev.kind === 'empire') {
       audio.playDiscovery('new_world');
+      if (canRecordMeta()) {
+        const mRes = recordMilestone(metaArchive, { empireClaimed: true });
+        metaArchive = mRes.state;
+        if (mRes.newCurios.length > 0) {
+          curioSuffix = ` · ★ Curio: ${mRes.newCurios.map((c) => `${c.icon} ${c.name}`).join(', ')}`;
+        }
+      }
     }
-    hud.showToast(ev.headline, ev.detail, ev.kind === 'combat' ? 'hazard' : 'discovery');
+    hud.showToast(ev.headline, `${ev.detail}${curioSuffix}`, ev.kind === 'combat' ? 'hazard' : 'discovery');
     syncHud();
   });
 
@@ -3383,6 +3615,7 @@ async function bootstrap(): Promise<void> {
     const verdict = campaign.evaluateCourtAudience(expedition.state, world, clock);
     expedition.syncClockCursor();
     audio.playCourtFanfare(verdict.promoted, verdict.jailedMonths > 0);
+    maybeRecordColumbusAudience(verdict);
     if (expedition.isDemoMode() && !campaign.getState().endgameReached) {
       lastEuropeBuilding = 'palace';
       setSceneMode('europe');
@@ -3433,6 +3666,7 @@ async function bootstrap(): Promise<void> {
       );
       return;
     }
+    // Recoverable Columbus voyage loss: do NOT latch runOutcomeRecorded so the 1540 outcome still records.
     pauseForModal();
     wasPausedBeforeModal = true;
     returnModal.open(ev.summary);
@@ -3477,7 +3711,13 @@ async function bootstrap(): Promise<void> {
       if (sceneMode !== 'village' || !activeVillage || isAnyModalOpen()) return;
       audio.unlock();
       const hit = activeVillage.playerStrike();
-      if (!hit.hit) {
+      if (hit.blockedByPolicy) {
+        hud.showToast(
+          'PEACEFUL EXPEDITION',
+          'You may only strike in self-defense if villagers turn hostile.',
+          'hazard',
+        );
+      } else if (!hit.hit) {
         hud.showToast('OUT OF RANGE', 'Move closer to a warrior to strike.', 'hazard');
       }
       syncVillageBar();
@@ -3589,23 +3829,13 @@ async function bootstrap(): Promise<void> {
     onClickCanvas: (clientX, clientY) => {
       if (isAnyModalOpen()) return;
       if (sceneMode === 'village' && activeVillage) {
-        if (expedition.isDemoMode()) {
-          expedition.setDemoMode(false);
-          observerVillagePhase = null;
-          observerEuropeTimer = 0;
-          hud.showToast('MANUAL CONTROL', 'Observer demo ended — helm is yours.', 'discovery');
-        }
+        exitObserverDemo();
         const pt = renderer.pickInteriorPoint(clientX, clientY);
         if (pt) activeVillage.setTarget(pt.x, pt.z);
         return;
       }
       if (sceneMode === 'europe') {
-        if (expedition.isDemoMode()) {
-          expedition.setDemoMode(false);
-          observerVillagePhase = null;
-          observerEuropeTimer = 0;
-          hud.showToast('MANUAL CONTROL', 'Observer demo ended — helm is yours.', 'discovery');
-        }
+        exitObserverDemo();
         const pt = renderer.pickInteriorPoint(clientX, clientY);
         if (pt) getActiveWaterfront().setTarget(pt.x, pt.z);
         return;
@@ -3623,6 +3853,10 @@ async function bootstrap(): Promise<void> {
   titleScreen = new TitleScreen(hudHost, {
     hasPubSave: (epId) => hasPubQuest(undefined, saveKeyForEpisode(epId)),
     getPubSavedAt: (epId) => getPubSaveTimestamp(undefined, saveKeyForEpisode(epId)),
+    getMetaArchive: () => metaArchive,
+    onSelectCharter: (id) => {
+      metaArchive = setSelectedCharter(metaArchive, id);
+    },
     onStart: async (opts) => {
       audio.unlock();
       await loadEpisodeFresh(
@@ -3631,6 +3865,7 @@ async function bootstrap(): Promise<void> {
         opts.seed,
         opts.difficulty,
         opts.demoMode,
+        opts.charterId,
       );
     },
     onContinuePub: async (epId) => {
@@ -3852,11 +4087,26 @@ async function bootstrap(): Promise<void> {
           beforeIceStatus,
         );
         for (const echo of triggered) {
-          audio.playSonarEcho(echo.kind, echo.strength);
-          if (echo.kind === 'megalith') {
-            worldCallouts.spawn(echo.x, 1.5, echo.y, '✦ MEGALITH ECHO', 'discovery');
-          } else if (echo.kind === 'masonry') {
-            worldCallouts.spawn(echo.x, 1.3, echo.y, '✦ ANOMALY', 'echo');
+          if (activeEpisodeId === 'before-the-ice') {
+            audio.playSonarEcho(echo.kind, echo.strength);
+            if (echo.kind === 'megalith') {
+              worldCallouts.spawn(echo.x, 1.5, echo.y, '✦ MEGALITH ECHO', 'discovery');
+            } else if (echo.kind === 'masonry') {
+              worldCallouts.spawn(echo.x, 1.3, echo.y, '✦ ANOMALY', 'echo');
+            }
+          } else {
+            audio.playCompassTick();
+            if (echo.kind === 'settlement') {
+              worldCallouts.spawn(echo.x, 1.4, echo.y, '✦ VILLAGE SIGN', 'echo');
+            } else {
+              worldCallouts.spawn(
+                echo.x,
+                1.5,
+                echo.y,
+                `✦ ${echo.label.toUpperCase()}`,
+                'discovery',
+              );
+            }
           }
         }
       }
@@ -4001,8 +4251,8 @@ async function bootstrap(): Promise<void> {
         closeVillageScene(activeVillage.state.retreated);
       } else {
         if (sceneMode === 'village' && activeVillage) {
-          villageStage.setVisible(true);
-          villageStage.sync(activeVillage.state, activeEpisodeId, interiorElapsed, !modalOpen);
+          renderer.updateVillageScene(activeVillage.state, activeEpisodeId, interiorElapsed);
+          renderer.render(dt);
         }
         lastVillageHudPush += dt;
         if (lastVillageHudPush >= 0.1) {
@@ -4069,8 +4319,7 @@ async function bootstrap(): Promise<void> {
         }
       }
       if (sceneMode === 'europe') {
-        portStage.setVisible(true);
-        portStage.sync(wf.state, interiorElapsed, !titleScreen.isOpen() && !modalOpen);
+        renderer.updateWaterfrontScene(wf.state, interiorElapsed, !titleScreen.isOpen() && !modalOpen);
         waterfrontBar.update(wf.state);
       }
       renderer.render(dt);
@@ -4096,8 +4345,6 @@ async function bootstrap(): Promise<void> {
     portModal.dispose();
     packModal.dispose();
     window.removeEventListener('keydown', onPortDoorwayKeyDown);
-    portStage.dispose();
-    villageStage.dispose();
     waterfrontBar.dispose();
     villageBar.dispose();
     europeModal.dispose();

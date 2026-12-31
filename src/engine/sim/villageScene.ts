@@ -39,6 +39,8 @@ export interface VillageSceneCallbacks {
   ) => void;
   onOutcome?: (result: EncounterActionResult) => void;
   getPlayerMen?: () => number;
+  getPlayerHp?: () => number | null;
+  onPlayerHpDamage?: (amount: number) => number;
 }
 
 const VILLAGE_HALF_WIDTH = 14;
@@ -50,6 +52,7 @@ const VILLAGE_CHIEF_INTERACT_RADIUS = 3.2;
 const VILLAGE_EXIT_MARGIN = 0.35;
 const VILLAGE_WARRIOR_ATTACK_RANGE = 1.25;
 const VILLAGE_WARRIOR_CHASE_SPEED = 3.2;
+const VILLAGE_WARRIOR_HP_DAMAGE = 12;
 const VILLAGE_VILLAGER_FLEE_SPEED = 3.4;
 const VILLAGE_WANDER_SPEED = 1.35;
 
@@ -57,10 +60,12 @@ export class VillageSceneController {
   readonly state: VillageInteriorState;
 
   private readonly encounter: EncounterSession;
+  private readonly allowConquest: boolean;
   private readonly rng: SeededRng;
   private readonly callbacks?: VillageSceneCallbacks;
   private flashSeq = 0;
   private playerMenLost = 0;
+  private playerHpLost = 0;
   private wanderTimer = new Map<string, number>();
 
   constructor(
@@ -70,6 +75,7 @@ export class VillageSceneController {
     callbacks?: VillageSceneCallbacks,
   ) {
     this.encounter = encounter;
+    this.allowConquest = def.actionPolicy.allowConquest;
     this.rng = rng;
     this.callbacks = callbacks;
 
@@ -216,10 +222,33 @@ export class VillageSceneController {
   }
 
   triggerAmazeVisual(): void {
+    const enc = this.encounter.getState();
+    this.state.alarm = enc.alarm;
+    this.state.mood = enc.mood;
     this.state.amazementActive = true;
     this.state.amazedTimer = 3.5;
     this.addFlash(this.state.playerX, this.state.playerZ, 'amaze', 1.4);
     this.addFlash(0, 0, 'amaze', 1.4);
+    if (this.state.inCombat) {
+      if (enc.converted || enc.alarm <= 1) {
+        this.state.inCombat = false;
+        for (const agent of this.state.agents) {
+          if (agent.state === 'down' || agent.kind === 'chief') continue;
+          agent.state = agent.kind === 'warrior' ? 'wander' : 'idle';
+          agent.vx = 0;
+          agent.vz = 0;
+        }
+      } else {
+        for (const agent of this.state.agents) {
+          if (agent.kind === 'warrior' && agent.state === 'hostile') {
+            agent.cooldown = Math.max(agent.cooldown, 2.5);
+            agent.vx = 0;
+            agent.vz = 0;
+          }
+        }
+      }
+      return;
+    }
     for (const agent of this.state.agents) {
       if (agent.kind === 'chief' || agent.state === 'down') continue;
       if (dist2(agent.x, agent.z, this.state.playerX, this.state.playerZ) <= 8) {
@@ -233,9 +262,13 @@ export class VillageSceneController {
     this.addFlash(0, 0.9, 'gift', 1.2);
   }
 
-  playerStrike(): { hit: boolean; defeated: boolean; targetId: string | null } {
+  playerStrike(): { hit: boolean; defeated: boolean; targetId: string | null; blockedByPolicy?: boolean } {
     if (this.state.exited) {
       return { hit: false, defeated: false, targetId: null };
+    }
+
+    if (!this.state.inCombat && !this.allowConquest) {
+      return { hit: false, defeated: false, targetId: null, blockedByPolicy: true };
     }
 
     let best: VillageAgent | null = null;
@@ -279,8 +312,14 @@ export class VillageSceneController {
 
     if (this.state.warriorsAlive <= 0) {
       this.state.inCombat = false;
-      const outcome = this.encounter.resolveRealtimeCombatOutcome(true, 0, this.playerMenLost);
+      const outcome = this.encounter.resolveRealtimeCombatOutcome(
+        true,
+        0,
+        this.playerMenLost,
+        this.playerHpLost,
+      );
       this.playerMenLost = 0;
+      this.playerHpLost = 0;
       this.state.alarm = outcome.state.alarm;
       this.state.mood = outcome.state.mood;
       this.state.exitReason = 'victory';
@@ -308,13 +347,15 @@ export class VillageSceneController {
       this.state.exitReason = isRetreat ? 'retreat' : 'walkout';
     }
 
-    if (isRetreat && (this.playerMenLost > 0 || this.state.inCombat)) {
+    if (isRetreat && (this.playerMenLost > 0 || this.playerHpLost > 0 || this.state.inCombat)) {
       const outcome = this.encounter.resolveRealtimeCombatOutcome(
         false,
         this.state.warriorsAlive,
         this.playerMenLost,
+        this.playerHpLost,
       );
       this.playerMenLost = 0;
+      this.playerHpLost = 0;
       this.state.alarm = outcome.state.alarm;
       this.state.mood = outcome.state.mood;
       this.callbacks?.onOutcome?.(outcome);
@@ -439,29 +480,59 @@ export class VillageSceneController {
 
         if (d <= VILLAGE_WARRIOR_ATTACK_RANGE && agent.cooldown <= 0) {
           agent.cooldown = 1.25;
-          const damage = 1;
-          this.playerMenLost += damage;
-          this.addFlash(this.state.playerX, this.state.playerZ, 'hit', 0.45);
-          const menNow = this.callbacks?.getPlayerMen
-            ? Math.max(0, this.callbacks.getPlayerMen() - this.playerMenLost)
-            : 0;
-          this.callbacks?.onCombatHit?.('player', damage, this.state.warriorsAlive, menNow);
+          const hpNowBefore =
+            !this.allowConquest && this.callbacks?.getPlayerHp
+              ? this.callbacks.getPlayerHp()
+              : null;
+          if (hpNowBefore !== null && this.callbacks?.onPlayerHpDamage) {
+            const damage = VILLAGE_WARRIOR_HP_DAMAGE;
+            this.playerHpLost += damage;
+            const hpRemaining = this.callbacks.onPlayerHpDamage(damage);
+            this.addFlash(this.state.playerX, this.state.playerZ, 'hit', 0.45);
+            this.callbacks?.onCombatHit?.('player', damage, this.state.warriorsAlive, hpRemaining);
 
-          if (this.callbacks?.getPlayerMen && menNow <= 0) {
-            this.state.inCombat = false;
-            this.state.exited = true;
-            this.state.retreated = true;
-            this.state.exitReason = 'defeat';
-            const outcome = this.encounter.resolveRealtimeCombatOutcome(
-              false,
-              this.state.warriorsAlive,
-              this.playerMenLost,
-            );
-            this.playerMenLost = 0;
-            this.state.alarm = outcome.state.alarm;
-            this.state.mood = outcome.state.mood;
-            this.callbacks?.onOutcome?.(outcome);
-            return;
+            if (hpRemaining <= 0) {
+              this.state.inCombat = false;
+              this.state.exited = true;
+              this.state.retreated = true;
+              this.state.exitReason = 'defeat';
+              const outcome = this.encounter.resolveRealtimeCombatOutcome(
+                false,
+                this.state.warriorsAlive,
+                0,
+                this.playerHpLost,
+              );
+              this.playerHpLost = 0;
+              this.state.alarm = outcome.state.alarm;
+              this.state.mood = outcome.state.mood;
+              this.callbacks?.onOutcome?.(outcome);
+              return;
+            }
+          } else {
+            const damage = 1;
+            this.playerMenLost += damage;
+            this.addFlash(this.state.playerX, this.state.playerZ, 'hit', 0.45);
+            const menNow = this.callbacks?.getPlayerMen
+              ? Math.max(0, this.callbacks.getPlayerMen() - this.playerMenLost)
+              : 0;
+            this.callbacks?.onCombatHit?.('player', damage, this.state.warriorsAlive, menNow);
+
+            if (this.callbacks?.getPlayerMen && menNow <= 0) {
+              this.state.inCombat = false;
+              this.state.exited = true;
+              this.state.retreated = true;
+              this.state.exitReason = 'defeat';
+              const outcome = this.encounter.resolveRealtimeCombatOutcome(
+                false,
+                this.state.warriorsAlive,
+                this.playerMenLost,
+              );
+              this.playerMenLost = 0;
+              this.state.alarm = outcome.state.alarm;
+              this.state.mood = outcome.state.mood;
+              this.callbacks?.onOutcome?.(outcome);
+              return;
+            }
           }
         }
         continue;

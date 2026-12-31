@@ -936,13 +936,13 @@ export class WorldProps {
         blending: THREE.AdditiveBlending,
         side: THREE.DoubleSide,
       });
-      const pillarMat = createBeaconShaftMaterial(0xffaa1d, 0.58);
+      const pillarMat = createBeaconShaftMaterial(0xd99e42, 0.34);
       const diamondMat = new THREE.MeshStandardMaterial({
-        color: 0xffcc4d,
-        emissive: 0xe6840a,
-        emissiveIntensity: 0.9,
-        roughness: 0.25,
-        metalness: 0.72,
+        color: 0xe6be6a,
+        emissive: 0x9e6c1e,
+        emissiveIntensity: 0.42,
+        roughness: 0.34,
+        metalness: 0.78,
         flatShading: true,
       });
       this.spotBeaconMats.push(innerRingMat, outerRingMat, pillarMat, diamondMat);
@@ -1047,7 +1047,7 @@ export class WorldProps {
 
       entry.diamond.position.y = 1.62 + Math.sin(timeSeconds * 3.8 + entry.phase) * 0.18;
       entry.diamond.rotation.y = timeSeconds * 2.4 + entry.phase;
-      entry.diamondMat.emissiveIntensity = 0.65 + 0.75 * blink;
+      entry.diamondMat.emissiveIntensity = 0.28 + 0.36 * blink;
     }
   }
 
@@ -2096,12 +2096,12 @@ export class WorldProps {
         const rs = 0.88 + 0.12 * wave;
         entry.ringMesh.scale.set(rs, 1, rs);
       } else {
-        entry.beaconMat.color.setHex(entry.isEmerald ? 0x45d9a8 : 0xeab94b);
-        entry.beaconMat.emissive.setHex(entry.isEmerald ? 0x127858 : 0x8f5f0c);
-        entry.beaconMat.emissiveIntensity = 0.58 + 0.45 * wave;
-        entry.ringMat.color.setHex(entry.isEmerald ? 0x45d9a8 : 0xeab94b);
-        entry.ringMat.opacity = 0.46 + 0.34 * wave;
-        const rs = 0.94 + 0.24 * wave;
+        entry.beaconMat.color.setHex(entry.isEmerald ? 0x4fb898 : 0xdcb464);
+        entry.beaconMat.emissive.setHex(entry.isEmerald ? 0x165e48 : 0x734e16);
+        entry.beaconMat.emissiveIntensity = 0.32 + 0.24 * wave;
+        entry.ringMat.color.setHex(entry.isEmerald ? 0x4fb898 : 0xdcb464);
+        entry.ringMat.opacity = 0.34 + 0.24 * wave;
+        const rs = 0.94 + 0.2 * wave;
         entry.ringMesh.scale.set(rs, 1, rs);
       }
     }

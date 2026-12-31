@@ -1,4 +1,11 @@
 import { EPISODES, type EpisodeId } from '../../episodes/index.ts';
+import {
+  CHARTER_DEFS,
+  CURIO_DEFS,
+  isCharterUnlocked,
+  type CharterPerkId,
+  type MetaArchiveState,
+} from '../sim/metaArchive.ts';
 import type { DifficultyLevel } from '../types.ts';
 
 export interface TitleStartOptions {
@@ -7,11 +14,14 @@ export interface TitleStartOptions {
   seed: string;
   difficulty: DifficultyLevel;
   demoMode: boolean;
+  charterId: CharterPerkId;
 }
 
 export interface TitleScreenCallbacks {
   hasPubSave(episodeId: EpisodeId): boolean;
   getPubSavedAt(episodeId: EpisodeId): string | null;
+  getMetaArchive?(): MetaArchiveState;
+  onSelectCharter?(id: CharterPerkId): void;
   onStart(options: TitleStartOptions): Promise<void> | void;
   onContinuePub(episodeId: EpisodeId): Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onImportSave(jsonText: string, episodeId: EpisodeId): Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
@@ -201,6 +211,12 @@ export class TitleScreen {
   private readonly seedInput: HTMLInputElement;
   private readonly expButtons = new Map<ExperienceChoice, HTMLButtonElement>();
   private readonly expHintEl: HTMLElement;
+  private readonly charterButtons = new Map<CharterPerkId, HTMLButtonElement>();
+  private readonly charterHintEl: HTMLElement;
+  private readonly archiveToggleBtn: HTMLButtonElement;
+  private readonly archiveDrawerEl: HTMLElement;
+  private readonly archiveStatsEl: HTMLElement;
+  private readonly archiveCuriosEl: HTMLElement;
 
   private readonly primaryBtn: HTMLButtonElement;
   private readonly continueBtn: HTMLButtonElement;
@@ -214,6 +230,9 @@ export class TitleScreen {
   private episodeId: EpisodeId = 'columbus';
   private worldMode: 'historical' | 'procedural' = 'historical';
   private experience: ExperienceChoice = 'journeyman';
+  private selectedCharter: CharterPerkId = 'standard';
+  private archiveOpen = false;
+  private lastArchiveSig = '';
   private openState = false;
   private busy = false;
   private controlsOpen = false;
@@ -363,6 +382,43 @@ export class TitleScreen {
     this.expHintEl = createEl('p', 'title-exp-hint', '');
     expSection.append(expGrid, this.expHintEl);
 
+    // --- Charter Perk Selector (Horizontal Meta-Progression) ---
+    const charterSection = createEl('div', 'title-section');
+    const charterHeader = createEl('div', 'title-charter-header');
+    charterHeader.appendChild(createEl('span', 'hud-micro-label', 'Expedition Charter'));
+    this.archiveToggleBtn = createEl('button', 'hud-btn title-archive-toggle', 'Atlas Archive (0/6)');
+    this.archiveToggleBtn.type = 'button';
+    this.archiveToggleBtn.setAttribute('aria-expanded', 'false');
+    this.archiveToggleBtn.addEventListener('click', () => {
+      this.archiveOpen = !this.archiveOpen;
+      this.syncControls();
+    });
+    charterHeader.appendChild(this.archiveToggleBtn);
+
+    const charterGrid = createEl('div', 'title-choice-grid title-choice-grid--4');
+    for (const def of CHARTER_DEFS) {
+      const btn = createEl('button', 'title-choice-btn title-choice-btn--compact', def.name);
+      btn.type = 'button';
+      btn.addEventListener('click', () => {
+        const archive = this.callbacks.getMetaArchive?.();
+        if (archive && !isCharterUnlocked(archive, def.id)) return;
+        this.selectedCharter = def.id;
+        this.callbacks.onSelectCharter?.(def.id);
+        this.syncControls();
+      });
+      this.charterButtons.set(def.id, btn);
+      charterGrid.appendChild(btn);
+    }
+    this.charterHintEl = createEl('p', 'title-exp-hint', '');
+    charterSection.append(charterHeader, charterGrid, this.charterHintEl);
+
+    // --- Expandable Atlas Archive Drawer ---
+    this.archiveDrawerEl = createEl('div', 'title-archive-drawer');
+    this.archiveDrawerEl.hidden = true;
+    this.archiveStatsEl = createEl('div', 'title-archive-stats hud-mono', '');
+    this.archiveCuriosEl = createEl('div', 'title-archive-curios');
+    this.archiveDrawerEl.append(this.archiveStatsEl, this.archiveCuriosEl);
+
     // --- Banner ---
     this.bannerEl = createEl('div', 'europe-banner');
     this.bannerEl.hidden = true;
@@ -433,6 +489,8 @@ export class TitleScreen {
       epSection,
       worldSection,
       expSection,
+      charterSection,
+      this.archiveDrawerEl,
       this.bannerEl,
       actions,
       this.controlsDrawerEl,
@@ -522,6 +580,57 @@ export class TitleScreen {
     }
     this.expHintEl.textContent = activeHint;
 
+    // Sync Meta Archive & Charter selection
+    const archive = this.callbacks.getMetaArchive?.();
+    if (archive && isCharterUnlocked(archive, archive.selectedCharter)) {
+      this.selectedCharter = archive.selectedCharter;
+    }
+    let charterHint = '';
+    for (const def of CHARTER_DEFS) {
+      const btn = this.charterButtons.get(def.id);
+      const unlocked = archive ? isCharterUnlocked(archive, def.id) : def.id === 'standard';
+      const active = unlocked && this.selectedCharter === def.id;
+      if (btn) {
+        btn.classList.toggle('is-active', active);
+        btn.classList.toggle('is-locked', !unlocked);
+        btn.disabled = this.busy || !unlocked;
+        btn.setAttribute('aria-pressed', String(active));
+        btn.title = unlocked
+          ? `${def.bonus} · Tradeoff: ${def.tradeoff}`
+          : `Locked — ${def.unlockHint}`;
+      }
+      if (active) {
+        charterHint = `${def.bonus} · Tradeoff: ${def.tradeoff}`;
+      }
+    }
+    this.charterHintEl.textContent = charterHint;
+
+    const unlockedCount = archive ? archive.unlockedCurios.length : 0;
+    this.archiveToggleBtn.textContent = `Atlas Archive (${unlockedCount}/${CURIO_DEFS.length})`;
+    this.archiveToggleBtn.setAttribute('aria-expanded', String(this.archiveOpen));
+    this.archiveToggleBtn.classList.toggle('is-active', this.archiveOpen);
+    this.archiveDrawerEl.hidden = !this.archiveOpen;
+    if (archive && this.archiveOpen) {
+      const bestEp = archive.bestScoreByEpisode[this.episodeId] ?? 0;
+      const sig = `${this.episodeId}|${archive.runsCompleted}|${archive.totalVictories}|${archive.totalVillagesVisited}|${archive.totalLandmarksFound}|${bestEp}|${archive.unlockedCurios.join(',')}`;
+      if (sig !== this.lastArchiveSig) {
+        this.lastArchiveSig = sig;
+        this.archiveStatsEl.textContent =
+          `Runs: ${archive.runsCompleted} · Victories: ${archive.totalVictories} · Villages: ${archive.totalVillagesVisited} · Landmarks: ${archive.totalLandmarksFound} · Best (Ep): ${bestEp.toLocaleString()}`;
+        const curioNodes = CURIO_DEFS.map((c) => {
+          const owned = archive.unlockedCurios.includes(c.id);
+          const cell = createEl('div', owned ? 'title-curio is-owned' : 'title-curio is-locked');
+          cell.title = c.description;
+          cell.append(
+            createEl('span', 'title-curio-icon', owned ? c.icon : '◇'),
+            createEl('span', 'title-curio-name', c.name),
+          );
+          return cell;
+        });
+        this.archiveCuriosEl.replaceChildren(...curioNodes);
+      }
+    }
+
     const isDemo = this.experience === 'observer';
     this.primaryBtn.disabled = this.busy;
     this.primaryBtn.textContent = this.busy
@@ -567,6 +676,7 @@ export class TitleScreen {
         seed,
         difficulty,
         demoMode: isDemo,
+        charterId: this.selectedCharter,
       });
     } catch (err) {
       this.busy = false;

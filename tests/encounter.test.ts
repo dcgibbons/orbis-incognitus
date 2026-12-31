@@ -16,6 +16,7 @@ import { ExpeditionController } from '../src/engine/sim/expedition.ts';
 import { Inventory } from '../src/engine/sim/inventory.ts';
 import { ClueJournal } from '../src/engine/sim/journal.ts';
 import { MISSION_PROTECT_RADIUS } from '../src/engine/sim/logistics.ts';
+import { VillageSceneController } from '../src/engine/sim/villageScene.ts';
 import {
   CultureId,
   TerrainId,
@@ -26,6 +27,7 @@ import {
   type WorldMapData,
 } from '../src/engine/types.ts';
 import { WorldMap } from '../src/engine/world/worldMap.ts';
+import { BEFORE_THE_ICE_DEF } from '../src/episodes/before-the-ice/definition.ts';
 import { COLUMBUS_DEF } from '../src/episodes/columbus/definition.ts';
 
 function makeEncounterWorld(settlements: Settlement[]): WorldMap {
@@ -697,5 +699,161 @@ describe('Bearer rumors & ExpeditionController integration', () => {
     ctrl.closeEncounter();
     expect(ctrl.getActiveEncounter()).toBeNull();
     expect(ctrl.state.peacefulVisits).toBe(1);
+  });
+
+  it('applies charter initialMoodBonus strictly on first visit (never farms on re-entry)', () => {
+    const s = makeSettlement({ mood: 3, alarm: 3 });
+    const world = makeEncounterWorld([s]);
+    const inv = new Inventory(COLUMBUS_DEF.startingInventory);
+    const clock = new SimulationClock(1492, 1540, 4);
+
+    const first = createEncounterSession(
+      s,
+      makeExpeditionState(inv, 2),
+      inv,
+      world,
+      COLUMBUS_DEF,
+      new SeededRng(5),
+      clock,
+    );
+    first.applyInitialMoodBonus(1);
+    const moodAfterFirst = first.getState().mood;
+    const alarmAfterFirst = first.getState().alarm;
+    expect(moodAfterFirst).toBe(4);
+    expect(alarmAfterFirst).toBe(2);
+
+    const second = createEncounterSession(
+      s,
+      makeExpeditionState(inv, 2),
+      inv,
+      world,
+      COLUMBUS_DEF,
+      new SeededRng(6),
+      clock,
+    );
+    second.applyInitialMoodBonus(1);
+    expect(second.getState().mood).toBe(moodAfterFirst);
+    expect(second.getState().alarm).toBe(alarmAfterFirst);
+  });
+});
+
+describe('Defensive village combat (Option B · non-conquest episodes)', () => {
+  it('triggers defensive combat from bumps in Episode III while keeping engageCombat forbidden', () => {
+    const calmVillage = makeSettlement({ id: 10, warriors: 4, aggression: 2, alarm: 5, mood: 3 });
+    const tenseVillage = makeSettlement({ id: 11, warriors: 4, aggression: 5, alarm: 3, mood: 3 });
+    const world = makeEncounterWorld([calmVillage, tenseVillage]);
+    const inv = new Inventory(BEFORE_THE_ICE_DEF.startingInventory);
+    const clock = new SimulationClock(1920, 1939, 4);
+
+    const calmSession = createEncounterSession(
+      calmVillage,
+      makeExpeditionState(inv, 2),
+      inv,
+      world,
+      BEFORE_THE_ICE_DEF,
+      new SeededRng(10),
+      clock,
+    );
+    expect(calmSession.engageCombat().ok).toBe(false);
+    const b1 = calmSession.applyBumpAlarm(1);
+    expect(b1.alarm).toBe(6);
+    expect(b1.triggeredCombat).toBe(true);
+
+    const tenseSession = createEncounterSession(
+      tenseVillage,
+      makeExpeditionState(inv, 2),
+      inv,
+      world,
+      BEFORE_THE_ICE_DEF,
+      new SeededRng(11),
+      clock,
+    );
+    const b2 = tenseSession.applyBumpAlarm(1);
+    expect(b2.alarm).toBe(4);
+    expect(b2.triggeredCombat).toBe(true);
+  });
+
+  it('blocks unprovoked strikes, uses HP damage, survives without subjugation, and avoids double loss on retreat', () => {
+    const s = makeSettlement({ id: 12, warriors: 2, aggression: 5, alarm: 5, mood: 3 });
+    const world = makeEncounterWorld([s]);
+    const inv = new Inventory({ ...BEFORE_THE_ICE_DEF.startingInventory, men: 1 });
+    const expState = makeExpeditionState(inv, 2);
+    expState.health = { hp: 100, maxHp: 100, hasFever: false, feverWeeks: 0, restedRecently: false };
+    const clock = new SimulationClock(1920, 1939, 4);
+
+    const session = createEncounterSession(
+      s,
+      expState,
+      inv,
+      world,
+      BEFORE_THE_ICE_DEF,
+      new SeededRng(12),
+      clock,
+    );
+    let lastOutcomeHeadline = '';
+    const village = new VillageSceneController(session, BEFORE_THE_ICE_DEF, new SeededRng(13), {
+      getPlayerMen: () => inv.raw.men,
+      getPlayerHp: () => expState.health?.hp ?? null,
+      onPlayerHpDamage: (amount) => {
+        if (!expState.health) return 0;
+        expState.health.hp = Math.max(0, expState.health.hp - amount);
+        return expState.health.hp;
+      },
+      onOutcome: (res) => {
+        lastOutcomeHeadline = res.headline;
+      },
+    });
+
+    // Calm village: Space/Strike cannot start unprovoked combat
+    const blocked = village.playerStrike();
+    expect(blocked.blockedByPolicy).toBe(true);
+    expect(blocked.hit).toBe(false);
+    expect(village.state.inCombat).toBe(false);
+
+    // Move warrior next to player and trigger defensive combat
+    const warrior = village.state.agents.find((a) => a.kind === 'warrior')!;
+    warrior.x = village.state.playerX + 0.8;
+    warrior.z = village.state.playerZ;
+    warrior.cooldown = 0;
+    village.startCombat();
+
+    // Stepping lets the warrior hit for 12 HP without killing the 1-man party
+    village.step(0.05, 0, 0);
+    expect(expState.health?.hp).toBe(88);
+    expect(inv.raw.men).toBe(1);
+    expect(expState.alive).toBe(true);
+
+    // Retreat reports HP lost without double-subtracting HP
+    village.leave(true);
+    expect(lastOutcomeHeadline).toBe('RETREATED FROM BATTLE');
+    expect(expState.health?.hp).toBe(88);
+    expect(inv.raw.men).toBe(1);
+
+    // Surviving a defensive clash does NOT subjugate the village
+    const s2 = makeSettlement({ id: 14, warriors: 2, aggression: 5, alarm: 6, mood: 4 });
+    const world2 = makeEncounterWorld([s2]);
+    const expState2 = makeExpeditionState(inv, 2);
+    expState2.health = { hp: 100, maxHp: 100, hasFever: false, feverWeeks: 0, restedRecently: false };
+    const session2 = createEncounterSession(
+      s2,
+      expState2,
+      inv,
+      world2,
+      BEFORE_THE_ICE_DEF,
+      new SeededRng(14),
+      clock,
+    );
+    const winRes = session2.resolveRealtimeCombatOutcome(true, 0, 0, 24);
+    expect(winRes.headline).toBe('SKIRMISH SURVIVED');
+    expect(winRes.state.subjugated).toBe(false);
+    expect(winRes.state.alarm).toBeLessThanOrEqual(2);
+    expect(winRes.state.mood).toBe(2);
+
+    // syncFromSettlement pulls externally lowered alarm/mood from item-in-hand barter
+    s2.alarm = 1;
+    s2.mood = 5;
+    session2.syncFromSettlement();
+    expect(session2.getState().alarm).toBe(1);
+    expect(session2.getState().mood).toBe(5);
   });
 });

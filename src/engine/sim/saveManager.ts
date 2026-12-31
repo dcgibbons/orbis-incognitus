@@ -11,6 +11,7 @@ import type { CampaignController } from './campaign.ts';
 import type { SimulationClock } from './clock.ts';
 import type { ExpeditionController } from './expedition.ts';
 import type { ClueJournal } from './journal.ts';
+import { isCharterId } from './metaArchive.ts';
 
 export const PUB_SAVE_KEY = 'orbis.columbus.pubSave.v1';
 
@@ -33,6 +34,8 @@ export interface CreateSaveArgs {
   rumorGraph?: readonly RumorNode[];
   livingstoneMeta?: SaveSnapshotV1['livingstoneMeta'];
   beforeIceMeta?: BeforeIceStatus;
+  charterId?: SaveSnapshotV1['charterId'];
+  metaFlags?: SaveSnapshotV1['metaFlags'];
 }
 
 export interface ApplySaveArgs {
@@ -219,6 +222,16 @@ export function createSaveSnapshot(args: CreateSaveArgs): SaveSnapshotV1 {
     },
     campaign: campaign.getState(),
     journal: journal.getEntries(),
+    ...(args.charterId ? { charterId: args.charterId } : {}),
+    ...(args.metaFlags && (args.metaFlags.outcomeRecorded || args.metaFlags.cheatUsed || args.metaFlags.demoUsed)
+      ? {
+          metaFlags: {
+            ...(args.metaFlags.outcomeRecorded ? { outcomeRecorded: true } : {}),
+            ...(args.metaFlags.cheatUsed ? { cheatUsed: true } : {}),
+            ...(args.metaFlags.demoUsed ? { demoUsed: true } : {}),
+          },
+        }
+      : {}),
     ...(fieldSitesDelta ? { fieldSitesDelta } : {}),
     ...(discoveredRumorIds ? { discoveredRumorIds } : {}),
     ...(args.livingstoneMeta ? { livingstoneMeta: { ...args.livingstoneMeta } } : {}),
@@ -422,6 +435,27 @@ export function parseSaveJson(
   }
   if (!obj.clock || !obj.expedition || !obj.campaign) {
     return { ok: false, error: 'Missing simulation state in save.' };
+  }
+  if ('charterId' in obj && !isCharterId(obj.charterId)) {
+    delete obj.charterId;
+  }
+  if ('metaFlags' in obj) {
+    const mf = obj.metaFlags;
+    if (!mf || typeof mf !== 'object' || Array.isArray(mf)) {
+      delete obj.metaFlags;
+    } else {
+      const mObj = mf as Record<string, unknown>;
+      const cleanFlags = {
+        ...(mObj.outcomeRecorded === true ? { outcomeRecorded: true } : {}),
+        ...(mObj.cheatUsed === true ? { cheatUsed: true } : {}),
+        ...(mObj.demoUsed === true ? { demoUsed: true } : {}),
+      };
+      if (Object.keys(cleanFlags).length > 0) {
+        obj.metaFlags = cleanFlags;
+      } else {
+        delete obj.metaFlags;
+      }
+    }
   }
 
   return { ok: true, snapshot: parsed as SaveSnapshotV1 };

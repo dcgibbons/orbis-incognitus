@@ -568,12 +568,15 @@ export class VillageBar {
     this.fortBtn.disabled = eliminated || inCombat || state.hasFort || inv.men < 5;
     this.fortBtn.textContent = state.hasFort ? 'Fort Built' : 'Fort';
 
-    // Non-conquest Episode II mode swaps bulk gifts/trade/attack/outposts
-    // for item-in-hand barter, negotiation, local goods, clues, and resting.
+    // Non-conquest Episode II/III mode swaps bulk gifts/trade/attack/outposts
+    // for item-in-hand barter, negotiation, local goods, clues, and resting,
+    // while still surfacing Strike (Space) during defensive combat.
     const peacefulMode = !state.allowConquest;
+    const alarmed = state.alarm >= 3;
+    const alarmTip = 'Village is alarmed — calm elders with a gift or Amaze first';
     this.giftsBtn.hidden = peacefulMode;
     this.tradeBtn.hidden = peacefulMode;
-    this.combatBtn.hidden = peacefulMode;
+    this.combatBtn.hidden = peacefulMode && !inCombat;
     this.missionBtn.hidden = peacefulMode;
     this.fortBtn.hidden = peacefulMode;
 
@@ -585,27 +588,33 @@ export class VillageBar {
       : 'Offer Hand Item (Empty)';
 
     this.clueBtn.hidden = !peacefulMode;
-    this.clueBtn.disabled = eliminated || inCombat;
+    this.clueBtn.disabled = eliminated || inCombat || alarmed;
+    this.clueBtn.title = alarmed
+      ? alarmTip
+      : 'Speak with elders for rumors about the Hidden Royal Tomb';
 
     this.localGoodsBtn.hidden = !peacefulMode;
-    this.localGoodsBtn.disabled = eliminated || inCombat;
-    this.localGoodsBtn.classList.toggle('is-active', peacefulMode && this.goodsOpen);
-    this.localGoodsBtn.setAttribute('aria-expanded', String(peacefulMode && this.goodsOpen));
+    this.localGoodsBtn.disabled = eliminated || inCombat || alarmed;
+    this.localGoodsBtn.title = alarmed ? alarmTip : 'Browse trade goods offered by this village';
+    this.localGoodsBtn.classList.toggle('is-active', peacefulMode && this.goodsOpen && !alarmed);
+    this.localGoodsBtn.setAttribute('aria-expanded', String(peacefulMode && this.goodsOpen && !alarmed));
 
     this.buyFoodBtn.hidden = !peacefulMode;
-    this.buyFoodBtn.disabled = eliminated || inCombat || inv.gold < 20;
-    this.buyFoodBtn.title =
-      inv.gold < 20
+    this.buyFoodBtn.disabled = eliminated || inCombat || alarmed || inv.gold < 20;
+    this.buyFoodBtn.title = alarmed
+      ? alarmTip
+      : inv.gold < 20
         ? 'Need 20g to buy 8 weeks of provisions'
         : 'Buy 8 weeks of provisions from village stores for 20g';
 
     this.restVillageBtn.hidden = !peacefulMode;
-    this.restVillageBtn.disabled = eliminated || inCombat;
+    this.restVillageBtn.disabled = eliminated || inCombat || alarmed;
+    this.restVillageBtn.title = alarmed ? alarmTip : 'Rest in the village to recover health';
 
     this.excavateBtn.hidden = !(peacefulMode && Boolean(extras?.canExcavateRelic));
 
     this.renderNegotiation(peacefulMode ? extras?.pendingNegotiation ?? null : null);
-    if (!peacefulMode || eliminated || inCombat) {
+    if (!peacefulMode || eliminated || inCombat || alarmed) {
       this.goodsOpen = false;
     }
     this.renderLocalGoods();

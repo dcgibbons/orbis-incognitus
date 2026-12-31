@@ -787,6 +787,12 @@ export interface SaveSnapshotV1 {
   expedition: ExpeditionState;
   campaign: CampaignState;
   journal: ClueEntry[];
+  charterId?: 'standard' | 'cartographer' | 'diplomat' | 'quartermaster';
+  metaFlags?: {
+    outcomeRecorded?: boolean;
+    cheatUsed?: boolean;
+    demoUsed?: boolean;
+  };
   fieldSitesDelta?: Array<{ id: string; discovered: boolean; collected: boolean }>;
   discoveredRumorIds?: string[];
   livingstoneMeta?: {

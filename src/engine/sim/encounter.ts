@@ -253,6 +253,18 @@ export class EncounterSession {
     this.settlement.eliminated = this.eliminated;
   }
 
+  applyInitialMoodBonus(delta: number): void {
+    if (delta === 0 || this.eliminated) return;
+    // Apply charter greeting bonus strictly on first contact so re-entry cannot farm mood/alarm
+    if (this.settlement.visitedCount !== 1) return;
+    this.mood = Math.max(0, Math.min(7, this.mood + delta));
+    if (delta > 0) {
+      this.alarm = Math.max(0, this.alarm - 1);
+      this.freeTribute = this.alarm < 2 || this.converted || this.subjugated;
+    }
+    this.persistRuntime();
+  }
+
   getState(): EncounterState {
     return {
       settlementId: this.settlement.id,
@@ -610,6 +622,14 @@ export class EncounterSession {
   }
 
   /** Applies bump alarm from walking into villagers/warriors in the 3D village interior. */
+  /** Pulls externally mutated settlement mood/alarm (e.g. from item-in-hand barter) into session state. */
+  syncFromSettlement(): void {
+    this.mood = clamp(this.settlement.mood ?? this.mood, 0, 7);
+    this.alarm = clamp(this.settlement.alarm ?? this.alarm, 0, 7);
+    this.freeTribute = this.alarm < 2 || this.converted || this.subjugated;
+    this.persistRuntime();
+  }
+
   applyBumpAlarm(delta = 1): {
     alarm: number;
     mood: number;
@@ -632,7 +652,6 @@ export class EncounterSession {
     const triggeredCombat =
       !this.subjugated &&
       !this.eliminated &&
-      this.def.actionPolicy.allowConquest &&
       this.warriors > 0 &&
       (this.alarm >= 6 || (this.alarm >= 4 && this.aggression >= 5));
 
@@ -711,29 +730,61 @@ export class EncounterSession {
     playerWon: boolean,
     warriorsRemaining: number,
     menLost: number,
+    hpLost = 0,
   ): EncounterActionResult {
     this.expeditionState.hostileActs += 10;
     this.hadCombat = true;
 
-    const lossReq = menLost > 0 ? Math.min(this.inventory.raw.men, Math.round(menLost)) : 0;
+    const usesHp = Boolean(this.expeditionState.health) && !this.def.actionPolicy.allowConquest;
+    const lossReq = !usesHp && menLost > 0 ? Math.min(this.inventory.raw.men, Math.round(menLost)) : 0;
     const actualPlayerLosses = lossReq > 0 ? this.inventory.removeMen(lossReq) : 0;
     this.syncInventory();
 
     this.warriors = Math.max(0, Math.round(warriorsRemaining));
+    const defeatedByHp = Boolean(
+      usesHp && this.expeditionState.health && this.expeditionState.health.hp <= 0,
+    );
+    const defeated = (!usesHp && this.inventory.raw.men <= 0) || defeatedByHp;
 
-    if (!playerWon || this.inventory.raw.men <= 0) {
-      if (this.inventory.raw.men <= 0) {
+    if (!playerWon || defeated) {
+      if (defeated) {
         this.expeditionState.alive = false;
       }
       this.phase = 'resolved';
       this.persistRuntime();
 
-      const headline = this.inventory.raw.men <= 0 ? 'EXPEDITION DEFEATED' : 'RETREATED FROM BATTLE';
-      const detail =
-        this.inventory.raw.men <= 0
-          ? `Our entire expedition fell in battle (${actualPlayerLosses} men lost).`
+      const headline = defeated ? 'EXPEDITION DEFEATED' : 'RETREATED FROM BATTLE';
+      const detail = defeated
+        ? usesHp
+          ? `You fell in the skirmish (${Math.round(hpLost)} HP lost).`
+          : `Our entire expedition fell in battle (${actualPlayerLosses} men lost).`
+        : usesHp
+          ? `We withdrew after taking ${Math.round(hpLost)} HP damage; ${this.warriors} warriors remain.`
           : `We withdrew with ${actualPlayerLosses} men lost; ${this.warriors} warriors remain.`;
       this.log.push(detail);
+
+      return {
+        ok: true,
+        kind: 'combat',
+        headline,
+        detail,
+        casualties: actualPlayerLosses,
+        state: this.getState(),
+      };
+    }
+
+    if (!this.def.actionPolicy.allowConquest) {
+      this.eliminated = this.warriors === 0;
+      this.alarm = Math.min(2, this.alarm);
+      this.mood = Math.max(0, this.mood - 2);
+      this.freeTribute = this.alarm < 2 || this.converted || this.subjugated;
+      this.phase = 'resolved';
+      this.persistRuntime();
+
+      const headline = 'SKIRMISH SURVIVED';
+      const detail = 'The village defenders fall back after the clash. Leave the village or calm the elders.';
+      this.log.push(detail);
+      this.callbacks?.onEncounterOutcome?.(headline, detail, 'combat');
 
       return {
         ok: true,

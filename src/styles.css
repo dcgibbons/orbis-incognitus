@@ -174,9 +174,9 @@ body {
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: #5c3f0e;
-  background: rgba(215, 174, 90, 0.24);
-  border: 1px solid rgba(168, 130, 66, 0.56);
+  color: #f3d689;
+  background: rgba(215, 174, 90, 0.2);
+  border: 1px solid rgba(226, 188, 108, 0.5);
   white-space: nowrap;
 }
 
@@ -941,6 +941,36 @@ body {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.modal-plate {
+  position: relative;
+  margin: -14px -16px 2px;
+  height: 122px;
+  overflow: hidden;
+  border-bottom: 1.5px solid rgba(168, 130, 66, 0.6);
+  background: #1b1612;
+  flex-shrink: 0;
+}
+
+.modal-plate-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 46%;
+  display: block;
+}
+
+.modal-plate-fade {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(22, 16, 11, 0.08) 0%,
+    rgba(22, 16, 11, 0.0) 45%,
+    rgba(241, 229, 204, 0.82) 100%
+  );
 }
 
 .modal-card--return {
@@ -2137,6 +2167,18 @@ body {
   text-align: center;
 }
 
+.europe-exp-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .europe-exp-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .europe-demo-btn.is-active {
   background: var(--marine);
   color: #f8f1e1;
@@ -2957,6 +2999,75 @@ body {
   color: var(--ink-muted);
 }
 
+.title-charter-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.title-archive-toggle {
+  padding: 2px 9px;
+  font-size: 10.5px;
+}
+
+.title-choice-btn.is-locked {
+  opacity: 0.48;
+  border-style: dashed;
+  cursor: not-allowed;
+}
+
+.title-archive-drawer {
+  padding: 9px 11px;
+  border-radius: 6px;
+  background: rgba(244, 234, 211, 0.72);
+  border: 1px solid rgba(138, 104, 48, 0.42);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.title-archive-drawer[hidden] {
+  display: none !important;
+}
+
+.title-archive-stats {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+.title-archive-curios {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.title-curio {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 7px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  border: 1px solid rgba(138, 104, 48, 0.32);
+}
+
+.title-curio.is-owned {
+  background: rgba(215, 174, 90, 0.24);
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.title-curio.is-locked {
+  background: rgba(30, 26, 20, 0.06);
+  color: var(--ink-muted);
+  opacity: 0.65;
+}
+
+.title-curio-icon {
+  font-size: 12px;
+}
+
 .title-controls-drawer {
   padding: 10px 12px;
   border-radius: 5px;
@@ -3724,86 +3835,27 @@ body {
 .hud-action-dock[hidden],
 .hud-gauge-row[hidden],
 .hud-chip[hidden],
-.port-stage[hidden],
-.port-stage-hotspots[hidden],
-.port-stage-doorways[hidden],
-.port-hotspot-sub[hidden],
-.port-explorer[hidden] {
+.port-hotspot-sub[hidden] {
   display: none !important;
 }
 
-.port-stage-doorways {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-
-.port-doorway-mat {
-  position: absolute;
-  width: 68px;
-  height: 24px;
-  transform: translate(-50%, -50%);
-  border-radius: 50%;
-  border: 1.5px solid rgba(255, 224, 130, 0.45);
-  background: radial-gradient(ellipse at center, rgba(255, 218, 128, 0.30) 0%, rgba(255, 200, 96, 0.08) 65%, rgba(255, 200, 96, 0) 100%);
-  box-shadow: 0 0 12px rgba(255, 212, 108, 0.24);
-  transition: transform 160ms ease, border-color 160ms ease, box-shadow 160ms ease, background 160ms ease;
-}
-
-.port-doorway-mat.is-near {
-  transform: translate(-50%, -50%) scale(1.18);
-  border-color: #ffe8a2;
-  background: radial-gradient(ellipse at center, rgba(255, 228, 146, 0.52) 0%, rgba(255, 204, 102, 0.18) 68%, rgba(255, 200, 96, 0) 100%);
-  box-shadow: 0 0 22px rgba(255, 218, 112, 0.62);
-}
-
-/* ============================================================================
- * Interactive 2.5D Illustrated Port Panorama Stage
- * ============================================================================ */
-
-.port-stage {
+/* Projected safe-DOM nameplate layer over the Full-3D KayKit Port Quay */
+.port3d-labels {
   position: fixed;
   inset: 0;
-  z-index: 4;
+  z-index: 6;
+  pointer-events: none;
   overflow: hidden;
-  background: #141210;
-  user-select: none;
 }
 
-.port-stage[hidden],
-.village-stage[hidden] {
+.port3d-labels[hidden] {
   display: none !important;
 }
 
-.port-stage-viewport {
+.port3d-hotspot {
   position: absolute;
-  inset: 0;
-  transform-origin: center center;
-  will-change: transform;
-  cursor: pointer;
-}
-
-.port-stage-art {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center 48%;
-  display: block;
-  pointer-events: none;
-}
-
-.port-stage-fx {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
-
-.port-stage-hotspots {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
+  transform: translate(-50%, -100%);
+  pointer-events: auto;
 }
 
 .port-hotspot {
@@ -3873,62 +3925,6 @@ body {
 
 .port-hotspot.is-near .port-hotspot-sub {
   color: #ffe396;
-}
-
-.port-explorer {
-  position: absolute;
-  pointer-events: none;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-end;
-  z-index: 6;
-  transform-origin: center bottom;
-}
-
-.port-explorer-shadow {
-  position: absolute;
-  bottom: -4px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 46px;
-  height: 14px;
-  border-radius: 50%;
-  background: radial-gradient(ellipse at center, rgba(10, 8, 6, 0.58) 0%, rgba(10, 8, 6, 0.24) 55%, rgba(10, 8, 6, 0) 78%);
-}
-
-.port-explorer-ring {
-  position: absolute;
-  bottom: -6px;
-  left: 50%;
-  width: 52px;
-  height: 18px;
-  margin-left: -26px;
-  border-radius: 50%;
-  border: 1.5px solid rgba(255, 224, 128, 0.65);
-  box-shadow: 0 0 10px rgba(255, 210, 96, 0.35);
-  animation: portExplorerPulse 2.1s ease-out infinite;
-}
-
-.port-explorer-sprite {
-  position: relative;
-  height: 84px;
-  width: auto;
-  display: block;
-  transform-origin: center bottom;
-  filter: drop-shadow(0 6px 8px rgba(0, 0, 0, 0.48));
-  will-change: transform;
-}
-
-@keyframes portExplorerPulse {
-  0% {
-    transform: scale(0.82);
-    opacity: 0.78;
-  }
-  100% {
-    transform: scale(1.42);
-    opacity: 0;
-  }
 }
 
 /* Unified Dark Obsidian-Brass Village Courtyard Bar anchored bottom-right (zero ledger overlap) */
@@ -4052,170 +4048,6 @@ body {
 
 .village-bar-totals.is-error {
   color: #ff8e78;
-}
-
-/* ============================================================================
- * Interactive 2.5D Illustrated Village Courtyard Stage
- * ============================================================================ */
-
-.village-stage {
-  position: fixed;
-  inset: 0;
-  z-index: 4;
-  overflow: hidden;
-  background: #141210;
-  user-select: none;
-}
-
-.village-stage-viewport {
-  position: absolute;
-  inset: 0;
-  transform-origin: center center;
-  will-change: transform;
-  cursor: pointer;
-}
-
-.village-stage-art {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center 50%;
-  display: block;
-  pointer-events: none;
-}
-
-.village-stage-fx {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
-
-.village-stage-actors {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-
-.village-actor {
-  position: absolute;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-end;
-  transform-origin: center bottom;
-  pointer-events: none;
-}
-
-.village-actor.is-chief {
-  pointer-events: auto;
-  cursor: pointer;
-}
-
-.village-actor-shadow {
-  position: absolute;
-  bottom: -4px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 44px;
-  height: 13px;
-  border-radius: 50%;
-  background: radial-gradient(ellipse at center, rgba(10, 8, 6, 0.56) 0%, rgba(10, 8, 6, 0.22) 56%, rgba(10, 8, 6, 0) 78%);
-}
-
-.village-actor-ring {
-  position: absolute;
-  bottom: -6px;
-  left: 50%;
-  width: 50px;
-  height: 16px;
-  margin-left: -25px;
-  border-radius: 50%;
-  border: 1.5px solid transparent;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.village-actor.is-player .village-actor-ring {
-  opacity: 1;
-  border-color: rgba(255, 224, 128, 0.72);
-  box-shadow: 0 0 10px rgba(255, 210, 96, 0.35);
-  animation: portExplorerPulse 2.1s ease-out infinite;
-}
-
-.village-actor.is-player.is-combat .village-actor-ring {
-  border-color: rgba(255, 118, 86, 0.85);
-  box-shadow: 0 0 14px rgba(232, 72, 48, 0.48);
-}
-
-.village-actor.is-chief .village-actor-ring {
-  opacity: 1;
-  width: 60px;
-  height: 20px;
-  margin-left: -30px;
-  border-color: rgba(248, 210, 108, 0.78);
-  box-shadow: 0 0 14px rgba(248, 206, 102, 0.44);
-}
-
-.village-actor.is-chief.is-near-chief .village-actor-ring {
-  border-color: rgba(118, 232, 166, 0.92);
-  box-shadow: 0 0 18px rgba(104, 224, 152, 0.62);
-}
-
-.village-actor.is-hostile .village-actor-ring {
-  opacity: 1;
-  border-color: rgba(255, 86, 62, 0.92);
-  box-shadow: 0 0 14px rgba(238, 56, 36, 0.62);
-  animation: portExplorerPulse 1.15s ease-out infinite;
-}
-
-.village-actor.is-amazed .village-actor-ring {
-  opacity: 1;
-  border-color: rgba(98, 236, 242, 0.86);
-  box-shadow: 0 0 12px rgba(84, 224, 236, 0.5);
-}
-
-.village-actor-sprite {
-  position: relative;
-  height: 86px;
-  width: auto;
-  display: block;
-  transform-origin: center bottom;
-  filter: drop-shadow(0 6px 8px rgba(0, 0, 0, 0.46));
-  will-change: transform;
-}
-
-.village-actor.is-down {
-  opacity: 0.78;
-  filter: grayscale(0.28) brightness(0.82);
-}
-
-.village-actor.is-down .village-actor-ring {
-  opacity: 0;
-}
-
-.village-actor-hp {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 34px;
-  height: 5px;
-  border-radius: 999px;
-  background: rgba(18, 12, 10, 0.84);
-  border: 1px solid rgba(255, 220, 178, 0.48);
-  overflow: hidden;
-  pointer-events: none;
-}
-
-.village-actor-hp[hidden] {
-  display: none;
-}
-
-.village-actor-hp-fill {
-  height: 100%;
-  background: linear-gradient(90deg, #e04832 0%, #f59a3d 100%);
-  transition: width 120ms ease-out;
 }
 
 /* Unified Dark Obsidian-Brass Waterfront Bar anchored bottom-right (zero ledger overlap) */

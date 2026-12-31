@@ -13,6 +13,7 @@ import {
   createFieldPullSession,
   extractFieldPull,
   fireSonarPulse,
+  fireSpyglassScan,
   getNextPullRiskRange,
   pushFieldPullLayer,
   stepSonarPulses,
@@ -412,5 +413,57 @@ describe('Phase A — Push-Your-Luck 3-Layer Field Pull', () => {
     exp.onWeekTick();
     expect(exp.inventory.raw.foodWeeks).toBe(8);
     expect(alerts.some((m) => m.includes('Low provisions (8 weeks left)'))).toBe(true);
+  });
+
+  it('fireSpyglassScan detects nearby undiscovered villages/mines, stamps rumored fog, and emits distant village bearings', () => {
+    const nearMine: GoldMine = { id: 10, x: 58, y: 30, discovered: false, worked: false };
+    const farMine: GoldMine = { id: 11, x: 67, y: 30, discovered: false, worked: false };
+    const world = makeTestWorld({
+      width: 120,
+      height: 80,
+      wrapX: false,
+      goldMines: [nearMine, farMine],
+    });
+    world.data.settlements.push({
+      id: 42,
+      x: 56,
+      y: 30,
+      cultureCode: 1,
+      cultureName: 'River',
+      name: 'Near Village',
+      discovered: false,
+      flagsHi: 0,
+    });
+    const baseScan = fireSpyglassScan(world, 50, 30, true, 1, 1.0);
+    expect(baseScan.pulse.pendingEchoes.some((e) => e.id === 'spy-mine-10')).toBe(true);
+    expect(baseScan.pulse.pendingEchoes.some((e) => e.id === 'spy-mine-11')).toBe(false);
+    expect(baseScan.pulse.pendingEchoes.some((e) => e.id === 'spy-stl-42')).toBe(true);
+    expect(baseScan.bearingHint?.label).toBe('Gold Mine');
+
+    // Sweeping the pulse stamps FogLevel.RUMORED on the nearby settlement
+    const echoes: SonarEcho[] = [];
+    const pulses: SonarPulseState[] = [baseScan.pulse];
+    stepSonarPulses(pulses, echoes, world, 1.0, false, null);
+    expect(world.getFog(56, 30)).toBe(FogLevel.RUMORED);
+
+    // Cartographer's Patent (+35% range) pulls the 17-tile mine inside the sweep radius (18.9t)
+    const boosted = fireSpyglassScan(world, 50, 30, true, 2, 1.35);
+    expect(boosted.pulse.pendingEchoes.some((e) => e.id === 'spy-mine-11')).toBe(true);
+
+    // Distant village alone yields a settlement bearing whisper instead of clear horizon
+    const stlOnlyWorld = makeTestWorld({ width: 120, height: 80, wrapX: false });
+    stlOnlyWorld.data.settlements.push({
+      id: 99,
+      x: 72,
+      y: 30,
+      cultureCode: 1,
+      cultureName: 'Coastal',
+      name: 'Distant Cove',
+      discovered: false,
+      flagsHi: 0,
+    });
+    const whisperScan = fireSpyglassScan(stlOnlyWorld, 50, 30, true, 3, 1.0);
+    expect(whisperScan.bearingHint?.kind).toBe('settlement');
+    expect(whisperScan.bearingHint?.label).toBe('Distant Cove');
   });
 });

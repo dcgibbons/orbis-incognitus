@@ -89,6 +89,7 @@ export class PortModal {
   private readonly backdrop: HTMLDivElement;
   private readonly callbacks: PortModalCallbacks;
 
+  private readonly plateImgEl: HTMLImageElement;
   private readonly titleEl: HTMLElement;
   private readonly subtitleEl: HTMLElement;
   private readonly closeBtn: HTMLButtonElement;
@@ -128,6 +129,14 @@ export class PortModal {
     card.setAttribute('role', 'dialog');
     card.setAttribute('aria-modal', 'true');
     card.setAttribute('aria-labelledby', 'port-modal-title');
+
+    const plate = createEl('div', 'modal-plate');
+    this.plateImgEl = createEl('img', 'modal-plate-img');
+    this.plateImgEl.alt = '';
+    this.plateImgEl.loading = 'lazy';
+    this.plateImgEl.decoding = 'async';
+    this.plateImgEl.draggable = false;
+    plate.append(this.plateImgEl, createEl('div', 'modal-plate-fade'));
 
     const header = createEl('div', 'modal-header');
     const titleWrap = createEl('div', 'modal-title-wrap');
@@ -330,7 +339,7 @@ export class PortModal {
     doneBtn.addEventListener('click', () => this.dismiss());
     footer.appendChild(doneBtn);
 
-    card.append(header, tabs, ruleTop, body, ruleBottom, footer);
+    card.append(plate, header, tabs, ruleTop, body, ruleBottom, footer);
     this.backdrop.appendChild(card);
     host.appendChild(this.backdrop);
   }
@@ -899,6 +908,17 @@ export class PortModal {
     }
     for (const [id, panel] of this.panels.entries()) {
       panel.hidden = id !== this.activeTab;
+    }
+    if (this.openState) {
+      const nextPlate =
+        this.activeTab === 'dossier'
+          ? './art/plate_congress.jpg'
+          : this.activeTab === 'travel' || this.activeTab === 'save'
+            ? './art/plate_tavern.jpg'
+            : './art/plate_outfitter.jpg';
+      if (this.plateImgEl.getAttribute('src') !== nextPlate) {
+        this.plateImgEl.src = nextPlate;
+      }
     }
   }
 

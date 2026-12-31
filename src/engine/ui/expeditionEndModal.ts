@@ -58,6 +58,7 @@ export class ExpeditionEndModal {
   private readonly card: HTMLDivElement;
   private readonly callbacks: ExpeditionEndModalCallbacks;
 
+  private readonly plateImgEl: HTMLImageElement;
   private readonly crestEl: HTMLElement;
   private readonly eyebrowEl: HTMLElement;
   private readonly headlineEl: HTMLElement;
@@ -86,6 +87,14 @@ export class ExpeditionEndModal {
     this.card.setAttribute('role', 'dialog');
     this.card.setAttribute('aria-modal', 'true');
     this.card.setAttribute('aria-labelledby', 'expedition-end-title');
+
+    const plate = createEl('div', 'modal-plate');
+    this.plateImgEl = createEl('img', 'modal-plate-img');
+    this.plateImgEl.alt = '';
+    this.plateImgEl.loading = 'lazy';
+    this.plateImgEl.decoding = 'async';
+    this.plateImgEl.draggable = false;
+    plate.append(this.plateImgEl, createEl('div', 'modal-plate-fade'));
 
     const header = createEl('div', 'modal-header modal-header--center');
     const titleWrap = createEl('div', 'modal-title-wrap modal-title-wrap--center');
@@ -131,7 +140,7 @@ export class ExpeditionEndModal {
 
     footer.append(this.newBtn, this.menuBtn, this.closeBtn);
 
-    this.card.append(header, ruleTop, body, ruleBottom, footer);
+    this.card.append(plate, header, ruleTop, body, ruleBottom, footer);
     this.backdrop.appendChild(this.card);
     host.appendChild(this.backdrop);
   }
@@ -149,6 +158,10 @@ export class ExpeditionEndModal {
     this.crestEl.textContent = meta.crest;
 
     const is1939 = payload.status.deadlineYear === 1939;
+    const nextPlate = is1939 ? './art/plate_congress.jpg' : './art/plate_court.jpg';
+    if (this.plateImgEl.getAttribute('src') !== nextPlate) {
+      this.plateImgEl.src = nextPlate;
+    }
     this.eyebrowEl.textContent =
       payload.outcome === 'victory'
         ? is1939

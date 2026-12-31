@@ -63,7 +63,7 @@ export interface SonarPulseState {
 
 export interface SonarBearingHint {
   angleRad: number;
-  kind: 'megalith' | 'masonry';
+  kind: 'megalith' | 'masonry' | 'settlement';
   label: string;
   ttl: number;
   maxTtl: number;
@@ -100,6 +100,47 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
+function createWhisperTracker(
+  world: WorldMap,
+  originX: number,
+  originY: number,
+  maxRadius: number,
+  maxFringeMultiplier: number,
+): {
+  consider: (tx: number, ty: number, dist: number, kind: SonarBearingHint['kind'], label: string) => void;
+  getHint: () => SonarBearingHint | null;
+} {
+  let bestDist = Infinity;
+  let bestHint: SonarBearingHint | null = null;
+  const priority = (k: SonarBearingHint['kind']): number =>
+    k === 'megalith' ? 3 : k === 'masonry' ? 2 : 1;
+
+  return {
+    consider(tx, ty, dist, kind, label) {
+      if (dist <= maxRadius || dist > maxRadius * maxFringeMultiplier) return;
+      if (
+        !bestHint ||
+        priority(kind) > priority(bestHint.kind) ||
+        (kind === bestHint.kind && dist < bestDist)
+      ) {
+        const dx = shortestDeltaX(world, originX, tx);
+        const dy = ty - originY;
+        bestDist = dist;
+        bestHint = {
+          angleRad: Math.atan2(dy, dx),
+          kind,
+          label,
+          ttl: BEARING_WHISPER_TTL_SEC,
+          maxTtl: BEARING_WHISPER_TTL_SEC,
+        };
+      }
+    },
+    getHint() {
+      return bestHint;
+    },
+  };
+}
+
 /**
  * Fires an active sonar (sea) or geomagnetic survey (land) pulse from (originX, originY).
  * Scans undecoded megaliths, uncollected field sites, shallow drowned shelves, and
@@ -119,6 +160,7 @@ export function fireSonarPulse(
   inventory: Inventory,
   pulseId: number,
   status?: BeforeIceStatus | null,
+  rangeMultiplier = 1,
 ): SonarPulseResult {
   const medium: 'sea' | 'land' = isSea ? 'sea' : 'land';
   const hasBathymetry = hasItemTag(inventory, 'bathymetry');
@@ -126,32 +168,15 @@ export function fireSonarPulse(
   const wideBeam = hasEquippedRig(status, 'wide_echo_sounder');
   const hasSeaplane = hasEquippedRig(status, 'survey_seaplane');
   const echoTtl = isSea && wideBeam ? 15 : ECHO_TTL_SEC;
-  const maxRadius = isSea
-    ? (hasBathymetry ? 26 : 16) + (wideBeam ? 12 : 0)
-    : (hasSurvey ? 20 : 12) + (hasSeaplane ? 14 : 0);
+  const mult = Math.max(0.5, rangeMultiplier);
+  const maxRadius =
+    (isSea
+      ? (hasBathymetry ? 26 : 16) + (wideBeam ? 12 : 0)
+      : (hasSurvey ? 20 : 12) + (hasSeaplane ? 14 : 0)) * mult;
 
   const pendingEchoes: PendingSonarEcho[] = [];
-  let bestWhisper: { dist: number; angleRad: number; kind: 'megalith' | 'masonry'; label: string } | null = null;
-
-  const considerWhisper = (
-    tx: number,
-    ty: number,
-    dist: number,
-    kind: 'megalith' | 'masonry',
-    label: string,
-  ): void => {
-    if (dist <= maxRadius || dist > maxRadius * 2.2) return;
-    // Prefer megaliths over field masonry when both sit in the outer fringe
-    if (
-      !bestWhisper ||
-      (kind === 'megalith' && bestWhisper.kind !== 'megalith') ||
-      (kind === bestWhisper.kind && dist < bestWhisper.dist)
-    ) {
-      const dx = shortestDeltaX(world, originX, tx);
-      const dy = ty - originY;
-      bestWhisper = { dist, angleRad: Math.atan2(dy, dx), kind, label };
-    }
-  };
+  const whisper = createWhisperTracker(world, originX, originY, maxRadius, 2.2);
+  const considerWhisper = whisper.consider;
 
   // 1. Undecoded megalithic sites (strongest resonance)
   for (const site of world.data.megalithSites ?? []) {
@@ -298,15 +323,113 @@ export function fireSonarPulse(
     }
   }
 
-  const bearingHint: SonarBearingHint | null = bestWhisper
-    ? {
-        angleRad: (bestWhisper as { angleRad: number }).angleRad,
-        kind: (bestWhisper as { kind: 'megalith' | 'masonry' }).kind,
-        label: (bestWhisper as { label: string }).label,
-        ttl: BEARING_WHISPER_TTL_SEC,
-        maxTtl: BEARING_WHISPER_TTL_SEC,
-      }
-    : null;
+  const bearingHint: SonarBearingHint | null = whisper.getHint();
+
+  return {
+    pulse: {
+      id: pulseId,
+      originX,
+      originY,
+      radius: 0,
+      maxRadius,
+      medium,
+      pendingEchoes,
+    },
+    bearingHint,
+  };
+}
+
+/**
+ * Episodes I & II tactile scouting verb: sweeps the horizon with a spyglass / scouting party,
+ * revealing rumored nearby undiscovered villages, gold mines, and field sites, plus a bearing
+ * whisper chevron toward the nearest uncharted landmark outside immediate range.
+ */
+export function fireSpyglassScan(
+  world: WorldMap,
+  originX: number,
+  originY: number,
+  isSea: boolean,
+  pulseId: number,
+  rangeMultiplier = 1,
+): SonarPulseResult {
+  const medium: 'sea' | 'land' = isSea ? 'sea' : 'land';
+  const maxRadius = 14 * Math.max(0.5, rangeMultiplier);
+  const pendingEchoes: PendingSonarEcho[] = [];
+  const whisper = createWhisperTracker(world, originX, originY, maxRadius, 2.5);
+  const considerWhisper = whisper.consider;
+
+  for (const mine of world.data.goldMines) {
+    if (mine.discovered) continue;
+    const dist = world.distanceTiles(originX, originY, mine.x, mine.y);
+    if (dist <= maxRadius) {
+      pendingEchoes.push({
+        id: `spy-mine-${mine.id}`,
+        x: mine.x,
+        y: mine.y,
+        kind: 'megalith',
+        strength: clamp(1 - dist / maxRadius, 0.38, 1),
+        label: 'Gold Mine',
+        ttl: ECHO_TTL_SEC,
+        maxTtl: ECHO_TTL_SEC,
+        triggerRadius: dist,
+        triggered: false,
+      });
+    } else {
+      considerWhisper(mine.x, mine.y, dist, 'megalith', 'Gold Mine');
+    }
+  }
+
+  for (const site of world.data.fieldSites ?? []) {
+    if (site.collected) continue;
+    const dist = world.distanceTiles(originX, originY, site.x, site.y);
+    if (dist <= maxRadius) {
+      pendingEchoes.push({
+        id: `spy-fs-${site.id}`,
+        x: site.x,
+        y: site.y,
+        kind: 'masonry',
+        strength: clamp(1 - dist / maxRadius, 0.32, 0.95),
+        label: site.label,
+        ttl: ECHO_TTL_SEC,
+        maxTtl: ECHO_TTL_SEC,
+        triggerRadius: dist,
+        triggered: false,
+      });
+    } else {
+      considerWhisper(site.x, site.y, dist, 'masonry', site.label);
+    }
+  }
+
+  const stlCandidates: Array<{ dist: number; echo: PendingSonarEcho }> = [];
+  for (const s of world.data.settlements) {
+    if (s.discovered) continue;
+    const dist = world.distanceTiles(originX, originY, s.x, s.y);
+    if (dist <= maxRadius) {
+      stlCandidates.push({
+        dist,
+        echo: {
+          id: `spy-stl-${s.id}`,
+          x: s.x,
+          y: s.y,
+          kind: 'settlement',
+          strength: clamp(1 - dist / maxRadius, 0.28, 0.92),
+          label: s.name ?? 'Village',
+          ttl: ECHO_TTL_SEC,
+          maxTtl: ECHO_TTL_SEC,
+          triggerRadius: dist,
+          triggered: false,
+        },
+      });
+    } else {
+      considerWhisper(s.x, s.y, dist, 'settlement', s.name ?? 'Village');
+    }
+  }
+  stlCandidates.sort((a, b) => a.dist - b.dist);
+  for (let i = 0; i < Math.min(6, stlCandidates.length); i++) {
+    pendingEchoes.push(stlCandidates[i].echo);
+  }
+
+  const bearingHint: SonarBearingHint | null = whisper.getHint();
 
   return {
     pulse: {
@@ -377,6 +500,8 @@ export function stepSonarPulses(
           hasSeaplane ? 5 : 2,
           hasSeaplane ? FogLevel.EXPLORED : FogLevel.RUMORED,
         );
+      } else if (pending.kind === 'settlement') {
+        world.revealRadius(Math.floor(pending.x), Math.floor(pending.y), 1, FogLevel.RUMORED);
       } else if (pending.kind === 'shelf' && bathymetryActive) {
         world.revealRadius(Math.floor(pending.x), Math.floor(pending.y), 1, FogLevel.RUMORED);
       }

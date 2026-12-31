@@ -15,6 +15,8 @@ import type {
   WaterfrontState,
   WorldQueryLike,
 } from '../types.ts';
+import type { EpisodeId } from '../../episodes/index.ts';
+import { ThreeInteriorStage, type ThreePortCallbacks } from './threeInteriorStage.ts';
 import { AtmosphereLayer } from './atmosphere.ts';
 import { DioramaCameraController } from './camera.ts';
 import {
@@ -23,7 +25,6 @@ import {
   fillFogDataTexture,
   fillHeightDataTexture,
 } from './chunkMesh.ts';
-import { InteriorDioramaRenderer } from './interiorRenderer.ts';
 import {
   createOceanShaderMaterial,
   getOceanThemeForEpisode,
@@ -246,9 +247,14 @@ export class DioramaRenderer {
   private atmosphere = new AtmosphereLayer();
   private sonarOverlay = new SonarOverlay();
   private partyMesh = new PartyMesh();
+  private interiorStage: ThreeInteriorStage;
   private readonly projVec = new THREE.Vector3();
-  private interiorRenderer: InteriorDioramaRenderer;
+  private readonly projResult = { x: 0, y: 0, visible: false };
+  private containerWidth = 1280;
+  private containerHeight = 720;
   private sceneMode: ActiveSceneMode = 'overworld';
+  private pbrLoadStarted = false;
+  private disposed = false;
 
   private chunkMaterial: THREE.MeshStandardMaterial;
   private terrainBumpTexture: THREE.CanvasTexture;
@@ -305,6 +311,8 @@ export class DioramaRenderer {
 
     const width = Math.max(1, container.clientWidth || window.innerWidth || 1280);
     const height = Math.max(1, container.clientHeight || window.innerHeight || 720);
+    this.containerWidth = width;
+    this.containerHeight = height;
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -328,7 +336,7 @@ export class DioramaRenderer {
     this.scene.fog = this.fog;
 
     this.cameraController = new DioramaCameraController(width / height);
-    this.interiorRenderer = new InteriorDioramaRenderer(width / height);
+    this.interiorStage = new ThreeInteriorStage(container, width / height);
 
     // Museum PBR environment reflections via RoomEnvironment + PMREM
     const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -338,7 +346,7 @@ export class DioramaRenderer {
     pmrem.dispose();
     this.scene.environment = this.envRenderTarget.texture;
     this.scene.environmentIntensity = 0.20;
-    this.interiorRenderer.setEnvironment(this.envRenderTarget.texture);
+    this.interiorStage.setEnvironment(this.envRenderTarget.texture);
 
     this.hemiLight = new THREE.HemisphereLight(0xfff6e3, 0x907b5d, 0.38);
     this.scene.add(this.hemiLight);
@@ -398,8 +406,6 @@ export class DioramaRenderer {
     this.dioramaPass.uniforms.uResolution.value.set(rtW, rtH);
     this.composer.addPass(this.dioramaPass);
 
-    this.loadPbrTextures();
-
     this.terrainGroup.name = 'TerrainChunks';
     this.tabletopGroup.name = 'TabletopEnvironment';
 
@@ -423,29 +429,55 @@ export class DioramaRenderer {
   private loadPbrTextures(): void {
     const loader = new THREE.TextureLoader();
     const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    let settled = 0;
+    const maybeBind = (): void => {
+      settled++;
+      if (this.disposed || settled < 4 || this.pbrTexturesReady === 0) return;
+      const hasAllTerrain = Boolean(this.meadowTex && this.cliffTex && this.sandTex && this.parchmentTex);
+      if (hasAllTerrain) {
+        updateTerrainUniforms(this.chunkMaterial, {
+          meadowTex: this.meadowTex,
+          cliffTex: this.cliffTex,
+          sandTex: this.sandTex,
+          parchmentTex: this.parchmentTex,
+          hasTextures: true,
+        });
+      } else {
+        // Release unused terrain textures on partial failure; keep parchmentTex if loaded for ocean fog.
+        this.meadowTex?.dispose();
+        this.cliffTex?.dispose();
+        this.sandTex?.dispose();
+        this.meadowTex = null;
+        this.cliffTex = null;
+        this.sandTex = null;
+      }
+      if (this.oceanShaderMat && this.parchmentTex) {
+        this.oceanShaderMat.uniforms.uParchmentTex.value = this.parchmentTex;
+        this.oceanShaderMat.uniforms.uHasParchment.value = 1;
+      }
+    };
     const loadOne = (url: string, assign: (t: THREE.Texture) => void): void => {
-      loader.load(url, (tex) => {
-        tex.wrapS = THREE.RepeatWrapping;
-        tex.wrapT = THREE.RepeatWrapping;
-        tex.colorSpace = THREE.SRGBColorSpace;
-        tex.anisotropy = maxAniso;
-        tex.needsUpdate = true;
-        assign(tex);
-        this.pbrTexturesReady++;
-        if (this.pbrTexturesReady >= 4) {
-          updateTerrainUniforms(this.chunkMaterial, {
-            meadowTex: this.meadowTex,
-            cliffTex: this.cliffTex,
-            sandTex: this.sandTex,
-            parchmentTex: this.parchmentTex,
-            hasTextures: true,
-          });
-          if (this.oceanShaderMat && this.parchmentTex) {
-            this.oceanShaderMat.uniforms.uParchmentTex.value = this.parchmentTex;
-            this.oceanShaderMat.uniforms.uHasParchment.value = 1;
+      loader.load(
+        url,
+        (tex) => {
+          if (this.disposed) {
+            tex.dispose();
+            return;
           }
-        }
-      });
+          tex.wrapS = THREE.RepeatWrapping;
+          tex.wrapT = THREE.RepeatWrapping;
+          tex.colorSpace = THREE.SRGBColorSpace;
+          tex.anisotropy = maxAniso;
+          tex.needsUpdate = true;
+          assign(tex);
+          this.pbrTexturesReady++;
+          maybeBind();
+        },
+        undefined,
+        () => {
+          maybeBind();
+        },
+      );
     };
     loadOne('./art/tex_meadow.jpg', (t) => (this.meadowTex = t));
     loadOne('./art/tex_cliff.jpg', (t) => (this.cliffTex = t));
@@ -726,6 +758,45 @@ export class DioramaRenderer {
     roseMesh.position.set(roseX, OCEAN_BASE_Y + 0.03, roseZ);
     roseMesh.renderOrder = 3;
     this.tabletopGroup.add(roseMesh);
+
+    // 5. 16-wind cartographic rhumb lines radiating from the compass rose, clipped to chart bounds
+    const rhumbPositions: number[] = [];
+    const rhumbY = OCEAN_BASE_Y + 0.025;
+    for (let i = 0; i < 16; i++) {
+      const ang = (i / 16) * Math.PI * 2;
+      const dx = Math.cos(ang);
+      const dz = Math.sin(ang);
+      let tMax = Number.POSITIVE_INFINITY;
+      if (dx > 1e-6) tMax = Math.min(tMax, (width - roseX) / dx);
+      else if (dx < -1e-6) tMax = Math.min(tMax, -roseX / dx);
+      if (dz > 1e-6) tMax = Math.min(tMax, (height - roseZ) / dz);
+      else if (dz < -1e-6) tMax = Math.min(tMax, -roseZ / dz);
+      if (!Number.isFinite(tMax) || tMax <= roseSize * 0.52) continue;
+      const r0 = roseSize * 0.5;
+      rhumbPositions.push(
+        roseX + dx * r0,
+        rhumbY,
+        roseZ + dz * r0,
+        roseX + dx * tMax,
+        rhumbY,
+        roseZ + dz * tMax,
+      );
+    }
+    if (rhumbPositions.length > 0) {
+      const rhumbGeo = this.trackGeo(new THREE.BufferGeometry());
+      rhumbGeo.setAttribute('position', new THREE.Float32BufferAttribute(rhumbPositions, 3));
+      const rhumbMat = this.trackMat(
+        new THREE.LineBasicMaterial({
+          color: 0x8c6d3f,
+          transparent: true,
+          opacity: 0.19,
+          depthWrite: false,
+        }),
+      );
+      const rhumbLines = new THREE.LineSegments(rhumbGeo, rhumbMat);
+      rhumbLines.renderOrder = 2;
+      this.tabletopGroup.add(rhumbLines);
+    }
   }
 
   private rebuildChunk(cx: number, cy: number): void {
@@ -812,7 +883,6 @@ export class DioramaRenderer {
 
     this.bathySmooth = this.bathymetryLens ? 1 : 0;
     this.partyMesh.setEra(gameDef.id);
-    this.interiorRenderer.setEra(gameDef.id);
     this.cameraController.setWorldBounds(world.width, world.height);
     this.createWorldDataTextures(world);
     this.buildTabletopEnvironment(world, gameDef);
@@ -972,15 +1042,17 @@ export class DioramaRenderer {
     worldY: number,
     worldZ: number,
   ): { x: number; y: number; visible: boolean } {
-    const w = this.container.clientWidth || window.innerWidth || 1280;
-    const h = this.container.clientHeight || window.innerHeight || 720;
     this.projVec.set(worldX, worldY, worldZ).project(this.cameraController.camera);
     const inFront = this.projVec.z >= -1 && this.projVec.z <= 1;
-    return {
-      x: (this.projVec.x * 0.5 + 0.5) * w,
-      y: (-this.projVec.y * 0.5 + 0.5) * h,
-      visible: inFront && this.projVec.x >= -1.15 && this.projVec.x <= 1.15 && this.projVec.y >= -1.15 && this.projVec.y <= 1.15,
-    };
+    this.projResult.x = (this.projVec.x * 0.5 + 0.5) * this.containerWidth;
+    this.projResult.y = (-this.projVec.y * 0.5 + 0.5) * this.containerHeight;
+    this.projResult.visible =
+      inFront &&
+      this.projVec.x >= -1.15 &&
+      this.projVec.x <= 1.15 &&
+      this.projVec.y >= -1.15 &&
+      this.projVec.y <= 1.15;
+    return this.projResult;
   }
 
   /** Triggers a brief (~0.35s) subtle camera micro-shake and warm amber-crimson directional flash. */
@@ -990,6 +1062,34 @@ export class DioramaRenderer {
 
   setSceneMode(mode: ActiveSceneMode): void {
     this.sceneMode = mode;
+    if (mode !== 'europe') {
+      this.interiorStage.setInteractive(false);
+    }
+  }
+
+  setPortCallbacks(callbacks: ThreePortCallbacks): void {
+    this.interiorStage.setPortCallbacks(callbacks);
+  }
+
+  setInteriorInteractive(interactive: boolean): void {
+    this.interiorStage.setInteractive(interactive);
+  }
+
+  updateWaterfrontScene(state: WaterfrontState, elapsed: number, interactive: boolean): void {
+    this.interiorStage.updateWaterfront(state, elapsed, interactive);
+  }
+
+  updateVillageScene(state: VillageInteriorState, episodeId: EpisodeId, elapsed: number): void {
+    this.interiorStage.updateVillage(state, episodeId, elapsed);
+  }
+
+  pickInteriorPoint(clientX: number, clientY: number): { x: number; z: number } | null {
+    if (this.sceneMode === 'overworld') return null;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
+    return this.interiorStage.pickFloorPoint(ndcX, ndcY, this.sceneMode);
   }
 
   getSceneMode(): ActiveSceneMode {
@@ -1000,31 +1100,18 @@ export class DioramaRenderer {
     this.props.setVillageVisibility(revealAll, spottedIds);
   }
 
-  updateVillageScene(state: VillageInteriorState, elapsed: number): void {
-    this.interiorRenderer.syncVillage(state, elapsed);
-  }
-
-  updateWaterfrontScene(state: WaterfrontState, elapsed: number): void {
-    this.interiorRenderer.syncWaterfront(state, elapsed);
-  }
-
-  pickInteriorPoint(clientX: number, clientY: number): { x: number; z: number } | null {
-    if (this.sceneMode === 'overworld') return null;
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
-
-    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
-    const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
-    return this.interiorRenderer.pickFloorPoint(ndcX, ndcY, this.sceneMode);
-  }
-
   render(dtSeconds: number): void {
     const dt = Math.min(Math.max(dtSeconds, 0), 0.1);
     this.elapsedSeconds += dt;
 
     if (this.sceneMode === 'europe' || this.sceneMode === 'village') {
-      // Illustrated 2.5D stages handle 'europe' and 'village' without wasting WebGL frames.
+      this.interiorStage.render(this.renderer, this.sceneMode);
       return;
+    }
+
+    if (!this.pbrLoadStarted) {
+      this.pbrLoadStarted = true;
+      this.loadPbrTextures();
     }
 
     if (this.world && this.pendingFullRebuild) {
@@ -1136,8 +1223,10 @@ export class DioramaRenderer {
     const width = Math.max(1, this.container.clientWidth || window.innerWidth || 1280);
     const height = Math.max(1, this.container.clientHeight || window.innerHeight || 720);
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.containerWidth = width;
+    this.containerHeight = height;
     this.cameraController.setAspect(width / height);
-    this.interiorRenderer.setAspect(width / height);
+    this.interiorStage.setAspect(width / height);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(width, height, false);
     this.composer.setPixelRatio(dpr);
@@ -1151,6 +1240,7 @@ export class DioramaRenderer {
   }
 
   dispose(): void {
+    this.disposed = true;
     this.hazardPulseRemaining = 0;
     this.hazardFlashActive = false;
     this.sunLight.color.copy(this.baseSunColor);
@@ -1169,7 +1259,7 @@ export class DioramaRenderer {
     this.atmosphere.dispose();
     this.sonarOverlay.dispose();
     this.partyMesh.dispose();
-    this.interiorRenderer.dispose();
+    this.interiorStage.dispose();
     this.chunkMaterial.dispose();
     this.terrainBumpTexture.dispose();
     this.envRenderTarget.dispose();

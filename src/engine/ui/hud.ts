@@ -456,8 +456,8 @@ export class HudController {
 
     this.sonarBtn = createEl('button', 'hud-btn hud-btn-action hud-btn--sonar', 'Pulse (Q)');
     this.sonarBtn.type = 'button';
-    this.sonarBtn.hidden = true;
-    this.sonarBtn.title = 'Fire active 3D Sonar / Survey Pulse (Q)';
+    this.sonarBtn.hidden = false;
+    this.sonarBtn.title = 'Fire active 3D Sonar / Spyglass Scan (Q)';
     this.sonarBtn.addEventListener('click', () => this.callbacks.onSonarPulse?.());
 
     this.bathymetryBtn = createEl('button', 'hud-btn hud-btn-action', '−120m Lens (G)');
@@ -482,7 +482,6 @@ export class HudController {
       this.restCampBtn,
       this.useMedicineBtn,
       this.collectSiteBtn,
-      this.sonarBtn,
       this.bathymetryBtn,
       this.excavateBtn,
       this.waitMonthBtn,
@@ -571,7 +570,7 @@ export class HudController {
     this.actionDock = createEl('nav', 'hud-action-dock hud-panel');
     this.actionDock.setAttribute('aria-label', 'Expedition actions');
     hubRow.replaceChildren(this.hubBtn, this.waterfrontBtn);
-    this.actionDock.append(hubRow, actionRow, this.encounterRow, this.fieldRow);
+    this.actionDock.append(hubRow, actionRow, this.encounterRow, this.sonarBtn, this.fieldRow);
 
     // --- 3. Bottom-Left Compact Ledger Card ---
     const ledger = createEl('section', 'hud-ledger hud-panel');
@@ -922,6 +921,9 @@ export class HudController {
         } else {
           this.seasonChipEl.hidden = true;
         }
+        if (this.sonarBtn.textContent !== 'Pulse (Q)') this.sonarBtn.textContent = 'Pulse (Q)';
+        const pulseTitle = 'Fire active 3D Sonar / Survey Pulse (Q)';
+        if (this.sonarBtn.title !== pulseTitle) this.sonarBtn.title = pulseTitle;
         this.sonarBtn.hidden = false;
         this.bathymetryBtn.hidden = false;
         this.bathymetryBtn.classList.toggle('is-active', snapshot.bathymetryActive);
@@ -956,7 +958,10 @@ export class HudController {
         this.credibilityChipEl.hidden = true;
         this.tabletsChipEl.hidden = true;
         this.seasonChipEl.hidden = true;
-        this.sonarBtn.hidden = true;
+        if (this.sonarBtn.textContent !== 'Spyglass (Q)') this.sonarBtn.textContent = 'Spyglass (Q)';
+        const spyTitleEp2 = 'Scan horizon for nearby villages & field sites (Q)';
+        if (this.sonarBtn.title !== spyTitleEp2) this.sonarBtn.title = spyTitleEp2;
+        this.sonarBtn.hidden = false;
         this.bathymetryBtn.hidden = true;
         this.excavateBtn.hidden = true;
         this.waitMonthBtn.hidden = true;
@@ -970,7 +975,10 @@ export class HudController {
       this.credibilityChipEl.hidden = true;
       this.tabletsChipEl.hidden = true;
       this.seasonChipEl.hidden = true;
-      this.sonarBtn.hidden = true;
+      if (this.sonarBtn.textContent !== 'Spyglass (Q)') this.sonarBtn.textContent = 'Spyglass (Q)';
+      const spyTitleEp1 = 'Scan horizon for nearby villages & gold mines (Q)';
+      if (this.sonarBtn.title !== spyTitleEp1) this.sonarBtn.title = spyTitleEp1;
+      this.sonarBtn.hidden = false;
       this.bathymetryBtn.hidden = true;
       this.excavateBtn.hidden = true;
       this.waitMonthBtn.hidden = true;
